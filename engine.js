@@ -254,6 +254,38 @@ function createEngine({ spotify, deezer, recco, store, now = () => Date.now(), l
     cache.set(k, m); return m;
   }
 
+  // ----- new drops: fresh releases from your artists and the ones next to them -----
+  async function drops(force) {
+    const hit = !force && cache.get('drops', 12 * 36e5); if (hit) return hit;
+    const t = await taste();
+    const mine = t.artists.slice(0, 25);
+    const blockedA = S().never.artists;
+    const people = new Map();
+    const dzMine = await Promise.all(mine.map(a => dzArtist(a.name)));
+    dzMine.forEach((dz, i) => dz && people.set(dz.id, { dz, yours: true, name: mine[i].name }));
+    for (const dz of dzMine.filter(Boolean).slice(0, 8)) for (const r of (await dzRelated(dz.id)).slice(0, 4)) if (!people.has(r.id)) people.set(r.id, { dz: r, yours: false, name: r.name, via: dz.name });
+    const since = now() - 45 * DAY, out = [], seen = new Set();
+    await Promise.all([...people.values()].map(async p => {
+      if (blockedA[nameKey(p.name)]) return;
+      let r; try { r = await deezer(`artist/${p.dz.id}/albums?limit=12`); } catch (e) { return; }
+      for (const a of r?.data || []) {
+        const at = Date.parse(a.release_date); const k = nameKey(p.name) + '|' + norm(a.title).split(' ').slice(0, 3).join(' ');
+        if (!(at >= since) || at > now() + DAY || seen.has(k) || isBolly(a.title, [p.name])) continue;
+        seen.add(k);
+        out.push({ title: a.title, artist: p.dz.name || p.name, at, type: a.record_type, img: a.cover_medium || '', yours: p.yours, via: p.via || '' });
+      }
+    }));
+    out.sort((a, b) => b.at - a.at);
+    const v = out.slice(0, 30); cache.set('drops', v); return v;
+  }
+  async function findAlbum(d) { // a drop -> Spotify album uri
+    const k = 'sa.' + nameKey(d.artist) + '.' + nameKey(d.title); const hit = cache.get(k, 30 * DAY); if (hit !== undefined) return hit;
+    const r = await spotify('/search?' + new URLSearchParams({ q: `album:${norm(d.title)} artist:${d.artist}`, type: 'album', limit: 5 }));
+    const want = nameKey(d.artist);
+    const a = (r?.albums?.items || []).find(x => x.artists?.some(y => nameKey(y.name) === want));
+    const v = a ? { uri: a.uri, url: a.external_urls?.spotify || '' } : null; cache.set(k, v); return v;
+  }
+
   // ----- build a session -----
   async function build({ mode, laneId, size = 25, onStep = () => {}, rnd = Math.random }) {
     const style = String(laneId || '').startsWith('style:') ? STYLES[laneId.slice(6)] : null;
@@ -376,13 +408,21 @@ function createEngine({ spotify, deezer, recco, store, now = () => Date.now(), l
     for (let i = 1; i < out.length; i++) if (nameKey(out[i].artist) === nameKey(out[i - 1].artist)) {
       const j = out.findIndex((x, k) => k > i && nameKey(x.artist) !== nameKey(out[i].artist)); if (j > 0) [out[i], out[j]] = [out[j], out[i]];
     }
-    const session = { mode, lane: pick ? pick.name : 'Mix', at: now(), tracks: out.map(x => ({ id: x.id, uri: x.uri, name: x.name, artist: x.artist, img: x.img, src: x.src, isNew: x.isNew,
-      bpm: x.f?.tempo ? Math.round(x.f.tempo) : null, energy: x.f?.energy != null ? Math.round(x.f.energy * 100) : null })) };
+    // endless: everything else that scored well lines up behind the session (max 3 per artist overall)
+    const used = new Set(out.map(x => x.id)), cnt2 = {};
+    out.forEach(x => cnt2[nameKey(x.artist)] = (cnt2[nameKey(x.artist)] || 0) + 1);
+    let more = fresh.filter(x => !used.has(x.id) && x.score > .45 && (cnt2[nameKey(x.artist)] = (cnt2[nameKey(x.artist)] || 0) + 1) <= 3);
+    for (let i = 1; i < more.length; i++) if (nameKey(more[i].artist) === nameKey(more[i - 1].artist)) {
+      const j = more.findIndex((x, k) => k > i && nameKey(x.artist) !== nameKey(more[i].artist)); if (j > 0) [more[i], more[j]] = [more[j], more[i]];
+    }
+    const slim = x => ({ id: x.id, uri: x.uri, name: x.name, artist: x.artist, img: x.img, src: x.src, isNew: x.isNew,
+      bpm: x.f?.tempo ? Math.round(x.f.tempo) : null, energy: x.f?.energy != null ? Math.round(x.f.energy * 100) : null });
+    const session = { mode, laneId: laneId || 'mix', lane: pick ? pick.name : 'Mix', at: now(), tracks: out.map(slim), more: more.slice(0, 45).map(slim) };
     const st = S(); st.sessions[mode] = session; save(st);
     return session;
   }
 
-  return { MODES, STYLES, build, lanes, taste, syncHistory, logPlay, rest, feedback, blockArtist, unblockTrack, state: S, features };
+  return { MODES, STYLES, build, drops, findAlbum, lanes, taste, syncHistory, logPlay, rest, feedback, blockArtist, unblockTrack, state: S, features };
 }
 
 root.PulseEngine = { createEngine, MODES, STYLES, _test: { norm, nameKey, fit, tempoFit, isBolly } };

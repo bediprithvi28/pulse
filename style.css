@@ -201,6 +201,12 @@ input[type=range]::-moz-range-thumb{width:14px;height:14px;border:0;border-radiu
 .fb button[aria-pressed=true]{color:var(--a1);background:rgba(255,255,255,.08)}
 .fb button:active{transform:scale(.85)}
 
+/* drops */
+.drops{padding:14px 16px}
+.drops .head small{color:var(--dim);font-size:12px;text-align:right}
+.drops li{cursor:pointer}
+.drops .chip{flex:none}
+
 /* taste */
 .taste{padding:14px 16px}
 .taste summary{list-style:none;display:flex;justify-content:space-between;align-items:center;cursor:pointer}

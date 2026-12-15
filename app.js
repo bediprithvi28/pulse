@@ -103,7 +103,7 @@ function tab(v) {
   document.querySelectorAll('.tabs button').forEach(b => b.dataset.v === v ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current'));
   if (v === 'search') setTimeout(() => $('q').focus(), 50);
   if (v === 'now') loadQueue();
-  if (v === 'modes') { drawModes(); drawTaste(); if (!lanesData) loadLanes(); }
+  if (v === 'modes') { drawModes(); drawTaste(); if (!lanesData) loadLanes(); loadDrops(); }
   window.scrollTo(0, 0);
 }
 document.querySelector('.tabs').onclick = e => { const b = e.target.closest('button[data-v]'); if (b) tab(b.dataset.v); };
@@ -156,7 +156,7 @@ function draw() {
   $('shuffle').setAttribute('aria-pressed', !!state?.shuffle_state);
   const rep = state?.repeat_state || 'off';
   $('repeat').setAttribute('aria-pressed', rep !== 'off'); $('rep1').hidden = rep !== 'track';
-  if (it && it.id !== lastTrack) { lastTrack = it.id; checkLiked(it); loadQueue(); drawRestBtn(it); watchSkips(it); } else seen(it);
+  if (it && it.id !== lastTrack) { lastTrack = it.id; checkLiked(it); loadQueue(); drawRestBtn(it); watchSkips(it); endless(it); } else seen(it);
   tick();
 }
 function tick() {
@@ -396,7 +396,8 @@ function drawSession() {
   $('session').hidden = !s; if (!s) return;
   const nNew = s.tracks.filter(t => t.isNew).length;
   $('sTitle').textContent = engine.MODES[mode].name + ' · ' + s.lane;
-  $('sMeta').textContent = `${s.tracks.length} songs · ${nNew} new to you · made ${ago(s.at)}`;
+  const extra = (s.more || []).length;
+  $('sMeta').textContent = `${s.tracks.length} songs · ${nNew} new to you${extra ? ' · ' + extra + ' more lined up after' : ''} · made ${ago(s.at)}`;
   $('sEq').innerHTML = EQ[mode] + EQ_HOW;
   const fbk = store.get('fb') || {};
   $('sTracks').innerHTML = s.tracks.map((t, i) => {
@@ -407,7 +408,28 @@ function drawSession() {
   }).join('');
 }
 const playable = s => s.tracks.filter(t => (store.get('fb') || {})[t.id] !== 'never');
-$('sPlay').onclick = () => act(async () => { const s = curSession(); await playUris(playable(s).map(t => t.uri)); toast('Playing ' + engine.MODES[mode].name + ' session'); });
+// endless: Play sends the session plus everything lined up behind it; near the end Pulse finds more
+const fullList = s => [...s.tracks, ...(s.more || [])].filter(t => (store.get('fb') || {})[t.id] !== 'never').slice(0, 100);
+function goLive(s, list) { store.set('live', { mode: s.mode, laneId: s.laneId, ids: list.map(t => t.id) }); }
+let topping = false;
+async function endless(it) {
+  const live = store.get('live'); if (!live || !it) return;
+  let idx = live.ids.lastIndexOf(it.id); if (idx < 0 && it.linked_from?.id) idx = live.ids.lastIndexOf(it.linked_from.id);
+  if (idx < 0) { store.del('live'); return; } // you moved on to something else
+  if (live.ids.length - 1 - idx > 3 || topping) return;
+  topping = true;
+  try {
+    const s = await engine.build({ mode: live.mode, laneId: live.laneId });
+    const have = new Set(live.ids);
+    const add = fullList(s).filter(t => !have.has(t.id)).slice(0, 20);
+    for (const t of add) await api('/me/player/queue?' + new URLSearchParams({ uri: t.uri }), { method: 'POST' });
+    live.ids.push(...add.map(t => t.id)); store.set('live', live);
+    if (add.length) toast('Lined up ' + add.length + ' more ' + engine.MODES[live.mode].name + ' songs');
+    if (mode === live.mode) drawSession();
+  } catch (e) { console.warn('[pulse] endless', e); }
+  finally { topping = false; }
+}
+$('sPlay').onclick = () => act(async () => { const s = curSession(), list = fullList(s); await playUris(list.map(t => t.uri)); goLive(s, list); toast('Playing ' + engine.MODES[mode].name + ', non-stop'); });
 $('sQueue').onclick = () => act(async () => {
   const b = $('sQueue'), list = playable(curSession()); b.disabled = true;
   try { for (let i = 0; i < list.length; i++) { b.textContent = `Adding ${i + 1}/${list.length}`; await api('/me/player/queue?' + new URLSearchParams({ uri: list[i].uri }), { method: 'POST' }); } toast('Added ' + list.length + ' songs to your queue'); }
@@ -436,9 +458,38 @@ $('sTracks').onclick = e => {
     }
     store.set('fb', all); drawSession(); drawTaste(); return;
   }
-  const list = playable(s), idx = list.findIndex(x => x.id === t.id);
+  const list = fullList(s), idx = list.findIndex(x => x.id === t.id);
   if (idx < 0) return;
-  act(() => playUris(list.map(x => x.uri), idx));
+  act(async () => { await playUris(list.map(x => x.uri), idx); goLive(s, list); });
+};
+
+// ---------- new drops ----------
+let dropsList = [], dropsAt = 0;
+async function loadDrops(force) {
+  if (!force && Date.now() - dropsAt < 6e5 && dropsList.length) return;
+  try {
+    dropsList = await engine.drops(force); dropsAt = Date.now();
+    $('drops').innerHTML = dropsList.length ? dropsList.map((d, i) => `<li data-d="${i}"><img src="${esc(d.img)}" alt="" loading="lazy"><div class="t"><b>${d.yours ? '' : '<span class="tag fav">NEAR</span>'}${esc(d.title)}</b><small>${esc(d.artist)} · ${esc(d.type || 'release')} · ${ago(d.at)}${d.via ? ' · like ' + esc(d.via) : ''}</small></div><button class="chip" data-play="${i}">Play</button></li>`).join('')
+      : '<li><small>Nothing new from your artists in the last 6 weeks.</small></li>';
+  } catch (e) { $('drops').innerHTML = `<li><small>${esc(e.message)}</small></li>`; }
+}
+$('drops').onclick = e => {
+  const li = e.target.closest('li[data-d]'); if (!li) return;
+  const d = dropsList[+li.dataset.d], b = li.querySelector('button');
+  act(async () => {
+    b.textContent = '…';
+    try {
+      const a = await engine.findAlbum(d);
+      if (!a) throw new Error('Couldn\'t find "' + d.title + '" on Spotify yet.');
+      await api('/me/player/play', { method: 'PUT', body: JSON.stringify({ context_uri: a.uri }) }).catch(async err => {
+        if (!/No active device/.test(err.message)) throw err;
+        const dv = (await api('/me/player/devices'))?.devices || []; const dev = dv.find(x => x.type === 'Smartphone') || dv[0];
+        if (!dev) throw new Error('Open the Spotify app for a second, then tap Play again.');
+        await api('/me/player/play?device_id=' + encodeURIComponent(dev.id), { method: 'PUT', body: JSON.stringify({ context_uri: a.uri }) });
+      });
+      toast('Playing ' + d.title);
+    } finally { b.textContent = 'Play'; }
+  });
 };
 
 // ---------- taste panel ----------
