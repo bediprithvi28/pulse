@@ -1,10 +1,10 @@
-// Pulse: personal Spotify remote. Phase 1: sign-in (PKCE), now playing, controls, devices, queue.
+// Pulse: personal Spotify remote. Aura glass UI: sign-in (PKCE), now playing, controls, likes, queue, devices.
 {
 const $ = id => document.getElementById(id);
 const REDIRECT = location.origin + location.pathname.replace(/index\.html$/, '');
 const SCOPES = [
   'user-read-playback-state', 'user-modify-playback-state', 'user-read-currently-playing',
-  'user-top-read', 'user-read-recently-played', 'user-library-read',
+  'user-top-read', 'user-read-recently-played', 'user-library-read', 'user-library-modify',
   'playlist-modify-private', 'playlist-modify-public'
 ].join(' ');
 const API = 'https://api.spotify.com/v1';
@@ -39,7 +39,7 @@ async function tokenRequest(body) {
   });
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(j.error_description || j.error || 'Sign-in failed (' + r.status + ')');
-  const t = { access: j.access_token, refresh: j.refresh_token || store.get('tok')?.refresh, exp: Date.now() + (j.expires_in - 60) * 1000 };
+  const t = { access: j.access_token, refresh: j.refresh_token || store.get('tok')?.refresh, exp: Date.now() + (j.expires_in - 60) * 1000, scope: j.scope || store.get('tok')?.scope || '' };
   store.set('tok', t);
   return t;
 }
@@ -94,26 +94,77 @@ let msgTimer;
 function say(t) { $('msg').textContent = t || ''; clearTimeout(msgTimer); if (t) msgTimer = setTimeout(() => $('msg').textContent = '', 5000); }
 const fmt = ms => { const s = Math.floor((ms || 0) / 1000); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const hasScope = s => (store.get('tok')?.scope || '').split(' ').includes(s);
 
-let state = null, stamp = 0;
+// tabs
+const VIEWS = ['now', 'search', 'modes'];
+function tab(v) {
+  VIEWS.forEach(x => $('v-' + x).hidden = x !== v);
+  document.querySelectorAll('.tabs button').forEach(b => b.dataset.v === v ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current'));
+  if (v === 'search') setTimeout(() => $('q').focus(), 50);
+  if (v === 'now') loadQueue();
+  window.scrollTo(0, 0);
+}
+document.querySelector('.tabs').onclick = e => { const b = e.target.closest('button[data-v]'); if (b) tab(b.dataset.v); };
+
+// album colours -> aura
+const root = document.documentElement.style;
+function setAura(a1, a2) { root.setProperty('--a1', a1); root.setProperty('--a2', a2); document.querySelector('meta[name=theme-color]').content = '#07070a'; }
+function pickColours(img) {
+  try {
+    const c = document.createElement('canvas'); c.width = c.height = 24;
+    const x = c.getContext('2d', { willReadFrequently: true }); x.drawImage(img, 0, 0, 24, 24);
+    const d = x.getImageData(0, 0, 24, 24).data, buckets = {};
+    for (let i = 0; i < d.length; i += 4) {
+      const [r, g, b] = [d[i], d[i + 1], d[i + 2]];
+      const mx = Math.max(r, g, b), mn = Math.min(r, g, b), sat = mx ? (mx - mn) / mx : 0;
+      if (mx < 40 || sat < .25) continue;                     // skip dark and grey pixels
+      const h = Math.round(hue(r, g, b) / 30) % 12;           // 12 hue buckets
+      const k = buckets[h] ||= { n: 0, r: 0, g: 0, b: 0, w: 0 };
+      const w = sat * mx; k.n++; k.w += w; k.r += r * w; k.g += g * w; k.b += b * w;
+    }
+    const top = Object.entries(buckets).sort((a, b) => b[1].w - a[1].w);
+    if (!top.length) return setAura('#c8c4d4', '#6d6878');      // black-and-white cover: silver aura
+    const col = k => boost(k.r / k.w, k.g / k.w, k.b / k.w);
+    const first = top[0], second = top.find(([h]) => Math.abs(h - first[0]) >= 2 && Math.abs(h - first[0]) <= 10) || top[1] || first;
+    setAura(col(first[1]), col(second[1]));
+  } catch { /* cover blocked from reading: keep the last colours */ }
+}
+function hue(r, g, b) { const mx = Math.max(r, g, b), mn = Math.min(r, g, b), d = mx - mn || 1;
+  let h = mx === r ? (g - b) / d : mx === g ? 2 + (b - r) / d : 4 + (r - g) / d; return (h * 60 + 360) % 360; }
+function boost(r, g, b) { // push towards a bright, saturated neon of the same hue
+  const mx = Math.max(r, g, b) || 1, f = 235 / mx;
+  return `rgb(${Math.min(255, r * f) | 0},${Math.min(255, g * f) | 0},${Math.min(255, b * f) | 0})`;
+}
+$('cover').onload = () => pickColours($('cover'));
+
+// ---------- now playing ----------
+let state = null, stamp = 0, seeking = false, lastTrack = '', liked = false;
 function draw() {
   const it = state?.item;
   $('title').textContent = it ? it.name : 'Open Spotify and play something';
   $('artist').textContent = it ? it.artists.map(a => a.name).join(', ') : 'Pulse controls the Spotify app on your phone.';
   const img = it?.album?.images?.[0]?.url || '';
-  if ($('cover').getAttribute('src') !== img) {
-    if (img) $('cover').src = img; else $('cover').removeAttribute('src');
-    $('bg').style.backgroundImage = img ? `url("${img}")` : 'none';
-  }
+  if (($('cover').getAttribute('src') || '') !== img) { if (img) $('cover').src = img; else $('cover').removeAttribute('src'); }
   $('devName').textContent = state?.device?.name || 'No device';
+  $('devDot').classList.toggle('on', !!state?.device);
   const playing = !!state?.is_playing;
-  $('icoPlay').hidden = playing; $('icoPause').hidden = !playing;
+  $('icoPlay').toggleAttribute('hidden', playing); $('icoPause').toggleAttribute('hidden', !playing);
+  document.body.classList.toggle('playing', playing);
+  document.body.classList.toggle('paused', !playing);
+  $('shuffle').setAttribute('aria-pressed', !!state?.shuffle_state);
+  const rep = state?.repeat_state || 'off';
+  $('repeat').setAttribute('aria-pressed', rep !== 'off'); $('rep1').hidden = rep !== 'track';
+  if (it && it.id !== lastTrack) { lastTrack = it.id; checkLiked(it); loadQueue(); }
   tick();
 }
 function tick() {
-  const it = state?.item; if (!it) { $('prog').style.width = '0'; $('tcur').textContent = $('tdur').textContent = '0:00'; return; }
+  const it = state?.item, s = $('seek');
+  if (!it) { s.value = 0; s.style.setProperty('--p', '0%'); $('tcur').textContent = $('tdur').textContent = '0:00'; return; }
+  if (seeking) return;
   const pos = Math.min(it.duration_ms, (state.progress_ms || 0) + (state.is_playing ? Date.now() - stamp : 0));
-  $('prog').style.width = (pos / it.duration_ms * 100) + '%';
+  const f = pos / it.duration_ms;
+  s.value = Math.round(f * 1000); s.style.setProperty('--p', f * 100 + '%');
   $('tcur').textContent = fmt(pos); $('tdur').textContent = fmt(it.duration_ms);
 }
 
@@ -122,9 +173,8 @@ async function poll() {
   try { state = await api('/me/player'); stamp = Date.now(); draw(); }
   catch (e) { if (!/connect/i.test(e.message)) say(e.message); }
 }
-
 async function act(fn) {
-  try { await fn(); setTimeout(poll, 350); }
+  try { await fn(); setTimeout(poll, 400); }
   catch (e) { say(e.message); }
 }
 
@@ -135,13 +185,60 @@ $('play').onclick = () => act(async () => {
 });
 $('next').onclick = () => act(() => api('/me/player/next', { method: 'POST' }));
 $('prev').onclick = () => act(() => api('/me/player/previous', { method: 'POST' }));
+$('shuffle').onclick = () => act(async () => {
+  const on = !state?.shuffle_state;
+  await api('/me/player/shuffle?state=' + on, { method: 'PUT' }); if (state) state.shuffle_state = on; draw();
+});
+$('repeat').onclick = () => act(async () => {
+  const next = { off: 'context', context: 'track', track: 'off' }[state?.repeat_state || 'off'];
+  await api('/me/player/repeat?state=' + next, { method: 'PUT' }); if (state) state.repeat_state = next; draw();
+});
+
+// seek bar
+const seekEl = $('seek');
+seekEl.oninput = () => {
+  seeking = true; const it = state?.item; if (!it) return;
+  seekEl.style.setProperty('--p', seekEl.value / 10 + '%');
+  $('tcur').textContent = fmt(seekEl.value / 1000 * it.duration_ms);
+};
+seekEl.onchange = () => act(async () => {
+  const it = state?.item; if (!it) { seeking = false; return; }
+  const ms = Math.round(seekEl.value / 1000 * it.duration_ms);
+  await api('/me/player/seek?position_ms=' + ms, { method: 'PUT' });
+  state.progress_ms = ms; stamp = Date.now(); seeking = false; tick();
+});
+
+// like
+async function checkLiked(it) {
+  liked = false; $('like').setAttribute('aria-pressed', 'false');
+  if (!hasScope('user-library-read')) return;
+  try { const r = await api('/me/library/contains?' + new URLSearchParams({ uris: it.uri })); liked = !!r?.[0]; $('like').setAttribute('aria-pressed', liked); } catch {}
+}
+$('like').onclick = () => {
+  const it = state?.item; if (!it) return;
+  if (!hasScope('user-library-modify')) { say('Sign out and connect again once to turn on likes.'); return; }
+  act(async () => {
+    await api('/me/library?' + new URLSearchParams({ uris: it.uri }), { method: liked ? 'DELETE' : 'PUT' });
+    liked = !liked; $('like').setAttribute('aria-pressed', liked);
+  });
+};
+
+// up next
+async function loadQueue() {
+  if ($('v-now').hidden) return;
+  try {
+    const q = (await api('/me/player/queue'))?.queue || [];
+    $('queue').innerHTML = q.slice(0, 5).map((t, i) => `<li><span class="n">${i + 1}</span><img src="${esc(t.album?.images?.at(-1)?.url || '')}" alt=""><div class="t"><b>${esc(t.name)}</b><small>${esc((t.artists || t.show && [t.show] || []).map(a => a.name).join(', '))}</small></div></li>`).join('');
+  } catch { $('queue').innerHTML = ''; }
+}
+$('qRefresh').onclick = loadQueue;
 
 // devices
 async function loadDevices() {
-  $('devices').innerHTML = '<li><small>Loading…</small></li>';
+  $('devices').innerHTML = '<li><small>Looking for devices…</small></li>';
   try {
     const d = (await api('/me/player/devices'))?.devices || [];
-    $('devices').innerHTML = d.length ? d.map(x => `<li class="${x.is_active ? 'active' : ''}"><div class="t"><b>${esc(x.name)}</b><small>${esc(x.type)}</small></div><button class="mini" data-dev="${esc(x.id)}">Play here</button></li>`).join('')
+    $('devices').innerHTML = d.length ? d.map(x => `<li class="${x.is_active ? 'active' : ''}"><div class="t"><b>${esc(x.name)}</b><small>${esc(x.type)}${x.is_active ? ' · playing' : ''}</small></div><button class="chip" data-dev="${esc(x.id)}">Play here</button></li>`).join('')
       : '<li><small>No devices found.</small></li>';
   } catch (e) { $('devices').innerHTML = `<li><small>${esc(e.message)}</small></li>`; }
 }
@@ -155,17 +252,18 @@ $('devices').onclick = e => {
 };
 
 // search + queue (Spotify returns at most 10 results)
-$('searchForm').onsubmit = async e => {
-  e.preventDefault();
-  const q = $('q').value.trim(); if (!q) return;
-  $('results').innerHTML = '<li><small>Searching…</small></li>';
+let searchTimer;
+async function search() {
+  const q = $('q').value.trim(); if (!q) { $('results').innerHTML = ''; return; }
   try {
     const r = await api('/search?' + new URLSearchParams({ q, type: 'track', limit: 10 }));
     const items = r?.tracks?.items || [];
-    $('results').innerHTML = items.length ? items.map(t => `<li><img src="${esc(t.album?.images?.at(-1)?.url || '')}" alt=""><div class="t"><b>${esc(t.name)}</b><small>${esc(t.artists.map(a => a.name).join(', '))}</small></div><button class="mini" data-uri="${esc(t.uri)}">Queue</button></li>`).join('')
+    $('results').innerHTML = items.length ? items.map(t => `<li><img src="${esc(t.album?.images?.at(-1)?.url || '')}" alt=""><div class="t"><b>${esc(t.name)}</b><small>${esc(t.artists.map(a => a.name).join(', '))}</small></div><button class="chip" data-uri="${esc(t.uri)}">Queue</button></li>`).join('')
       : '<li><small>No results.</small></li>';
   } catch (err) { $('results').innerHTML = `<li><small>${esc(err.message)}</small></li>`; }
-};
+}
+$('q').oninput = () => { clearTimeout(searchTimer); searchTimer = setTimeout(search, 450); };
+$('searchForm').onsubmit = e => { e.preventDefault(); clearTimeout(searchTimer); search(); $('q').blur(); };
 $('results').onclick = e => {
   const b = e.target.closest('button[data-uri]'); if (!b) return;
   act(async () => { await api('/me/player/queue?' + new URLSearchParams({ uri: b.dataset.uri }), { method: 'POST' }); b.textContent = 'Queued'; b.disabled = true; });
