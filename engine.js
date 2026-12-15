@@ -15,12 +15,15 @@ const MODES = {
 };
 // Aux is a dance thing: pick a style. Seeds are your own artists in that style first, then these.
 const STYLES = {
-  techhouse: { name: 'Tech house', tempo: [124, 132], energy: [.7, 1, .88], seeds: ['Mau P', 'Fisher', 'Chris Lorenzo', 'ANOTR', 'Cloonee', 'James Hype', 'Odd Mob', 'PAWSA', 'Dennis Cruz', 'Max Dean'] },
-  house:     { name: 'House', tempo: [118, 128], energy: [.55, .95, .78], seeds: ['Dom Dolla', 'John Summit', 'Chris Lake', 'MK', 'Disclosure', 'Purple Disco Machine', 'Fred again..', 'Peggy Gou'] },
-  techno:    { name: 'Techno', tempo: [128, 150], energy: [.7, 1, .9], seeds: ['Charlotte de Witte', 'Amelie Lens', 'I Hate Models', 'Sara Landry', 'Indira Paganotto', 'Reinier Zonneveld', 'Adam Beyer', 'Klangkuenstler', 'Funk Tribu'] },
-  melodic:   { name: 'Melodic & afro', tempo: [118, 128], energy: [.5, .9, .72], seeds: ['Anyma', 'Tale Of Us', 'Argy', 'Mathame', 'Keinemusik', '&ME', 'Black Coffee', 'Innellea'] }
+  rage:      { name: 'Rage', tempo: [140, 175], energy: [.7, 1, .9], seeds: ['Ken Carson', 'Destroy Lonely', 'Homixide Gang', 'Yeat', 'xtsy*', 'Nettspend', 'OsamaSon', 'LAZER DIM 700', 'che', 'Playboi Carti'] },
+  rap:       { name: 'Rap', tempo: [125, 165], energy: [.6, .95, .8], seeds: ['Playboi Carti', 'Don Toliver', 'Travis Scott', 'Lil Uzi Vert', 'Future', '21 Savage', 'Destroy Lonely', 'Yeat'] },
+  spanish:   { name: 'Spanish', tempo: [88, 150], energy: [.6, 1, .82], seeds: ['Eladio Carrion', 'Anuel AA', 'Myke Towers', 'Bryant Myers', 'Young Miko', 'Quevedo', 'Bad Bunny', 'Arcangel'] },
+  techhouse: { name: 'Tech house', dance: true, tempo: [124, 132], energy: [.7, 1, .88], seeds: ['Mau P', 'Fisher', 'Chris Lorenzo', 'ANOTR', 'Cloonee', 'James Hype', 'Odd Mob', 'PAWSA', 'Dennis Cruz', 'Max Dean'] },
+  house:     { name: 'House', dance: true, tempo: [118, 128], energy: [.55, .95, .78], seeds: ['Dom Dolla', 'John Summit', 'Chris Lake', 'MK', 'Disclosure', 'Purple Disco Machine', 'Fred again..', 'Peggy Gou'] },
+  techno:    { name: 'Techno', dance: true, tempo: [128, 150], energy: [.7, 1, .9], seeds: ['Charlotte de Witte', 'Amelie Lens', 'I Hate Models', 'Sara Landry', 'Indira Paganotto', 'Reinier Zonneveld', 'Adam Beyer', 'Klangkuenstler', 'Funk Tribu'] },
+  melodic:   { name: 'Melodic & afro', dance: true, tempo: [118, 128], energy: [.5, .9, .72], seeds: ['Anyma', 'Tale Of Us', 'Argy', 'Mathame', 'Keinemusik', '&ME', 'Black Coffee', 'Innellea'] }
 };
-STYLES.dance = { name: 'All dance', tempo: [118, 145], energy: [.6, 1, .85], seeds: ['techhouse', 'house', 'techno', 'melodic'].flatMap(k => STYLES[k].seeds.slice(0, 3)) };
+STYLES.dance = { name: 'All dance', dance: true, tempo: [118, 145], energy: [.6, 1, .85], seeds: ['techhouse', 'house', 'techno', 'melodic'].flatMap(k => STYLES[k].seeds.slice(0, 3)) };
 const REST_PLAYS = 6;        // plays in the window that make a song "overplayed"
 const REST_WINDOW = 14 * DAY;
 const REST_FOR = 21 * DAY;
@@ -254,7 +257,7 @@ function createEngine({ spotify, deezer, recco, store, now = () => Date.now(), l
   // ----- build a session -----
   async function build({ mode, laneId, size = 25, onStep = () => {}, rnd = Math.random }) {
     const style = String(laneId || '').startsWith('style:') ? STYLES[laneId.slice(6)] : null;
-    const M = style ? { ...MODES[mode], tempo: style.tempo, energy: style.energy, speech: [0, .3, .06] } : MODES[mode];
+    const M = style ? { ...MODES[mode], tempo: style.tempo, energy: style.energy, ...(style.dance ? { speech: [0, .3, .06] } : {}) } : MODES[mode];
     if (!M) throw new Error('Unknown mode');
     onStep('Reading your listening history');
     const s = await syncHistory();

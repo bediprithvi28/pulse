@@ -341,14 +341,20 @@ function drawModes() {
 $('modes').onclick = e => { const b = e.target.closest('[data-mode]'); if (!b || building) return; mode = b.dataset.mode; store.set('mode', mode); drawModes(); };
 
 const initials = n => esc(String(n).replace(/[^\p{L}\p{N} ]/gu, '').trim().slice(0, 1).toUpperCase() || '♪');
-const STYLE_ORDER = ['techhouse', 'house', 'techno', 'melodic', 'dance'];
+// Gym and Aux pick by feel; Walk and Focus use the lanes learned from your history
+const STYLE_SETS = {
+  gym: { title: 'Feel', note: 'what you feel like today', list: ['rage', 'rap', 'spanish', 'techhouse'], mix: 'Your mix', def: 'style:rage' },
+  aux: { title: 'Style', note: 'what the room wants', list: ['techhouse', 'house', 'techno', 'melodic', 'dance'], def: 'style:techhouse' }
+};
 function drawStyles() {
-  const ST = engine.STYLES; let cur = laneSel.aux; if (!String(cur).startsWith('style:')) cur = 'style:techhouse';
-  $('lanesTitle').textContent = 'Style'; $('lanesNote').textContent = 'what the room wants';
-  $('lanes').innerHTML = STYLE_ORDER.map(k => `<button class="lane txt" role="radio" data-lane="style:${k}" aria-checked="${cur === 'style:' + k}">${esc(ST[k].name)}</button>`).join('');
+  const ST = engine.STYLES, set = STYLE_SETS[mode];
+  let cur = laneSel[mode]; if (!(cur === 'mix' && set.mix) && !set.list.some(k => cur === 'style:' + k)) cur = set.def;
+  $('lanesTitle').textContent = set.title; $('lanesNote').textContent = set.note;
+  $('lanes').innerHTML = set.list.map(k => `<button class="lane txt" role="radio" data-lane="style:${k}" aria-checked="${cur === 'style:' + k}">${esc(ST[k].name)}</button>`).join('') +
+    (set.mix ? `<button class="lane txt" role="radio" data-lane="mix" aria-checked="${cur === 'mix'}">${esc(set.mix)}</button>` : '');
 }
 function drawLanes() {
-  if (mode === 'aux') return drawStyles();
+  if (STYLE_SETS[mode]) return drawStyles();
   $('lanesTitle').textContent = 'Your lanes';
   if (!lanesData) { $('lanesNote').textContent = ''; $('lanes').innerHTML = '<span class="skel"></span><span class="skel"></span><span class="skel"></span>'; return; }
   let cur = laneSel[mode]; if (cur !== 'mix' && !lanesData.lanes.some(l => l.id === cur)) cur = lanesData.lanes[0]?.id || 'mix';
@@ -361,9 +367,9 @@ const laneLabel = l => l.artists.length > 2 ? l.artists[0].name + ' + ' + (l.art
 $('lanes').onclick = e => { const b = e.target.closest('[data-lane]'); if (!b || building) return; laneSel[mode] = b.dataset.lane; store.set('lane', laneSel); drawLanes(); };
 
 async function loadLanes(force) {
-  if ((!lanesData || force) && mode !== 'aux') $('lanes').innerHTML = '<span class="skel"></span><span class="skel"></span><span class="skel"></span>';
+  if ((!lanesData || force) && !STYLE_SETS[mode]) $('lanes').innerHTML = '<span class="skel"></span><span class="skel"></span><span class="skel"></span>';
   try { lanesData = await engine.lanes(force); drawLanes(); }
-  catch (e) { if (mode !== 'aux') $('lanes').innerHTML = `<small class="err">${esc(e.message)}</small>`; }
+  catch (e) { if (!STYLE_SETS[mode]) $('lanes').innerHTML = `<small class="err">${esc(e.message)}</small>`; }
 }
 
 const STEPS = ['Reading your listening history', 'Finding your lanes', 'Finding fresh songs in your lane', 'Matching songs on Spotify', 'Checking tempo and energy'];
