@@ -1,0 +1,364 @@
+// Pulse taste engine.
+// Learns taste from Spotify history, splits it into lanes, finds fresh songs via Deezer
+// (related artists + artist radio), matches them on Spotify, reads tempo/energy from
+// ReccoBeats, and builds mode sessions. All network access is injected, so it runs in
+// the browser and in tests.
+(function (root) {
+'use strict';
+
+const DAY = 864e5;
+const MODES = {
+  gym:   { name: 'Gym',   energy: [.65, 1, .85], dance: [.4, 1, .7],  speech: [0, 1, .2],  tempo: [120, 175], order: 'rise',   newShare: .75 },
+  walk:  { name: 'Walk',  energy: [.35, .8, .58], dance: [.5, 1, .68], speech: [0, .6, .12], tempo: [95, 130],  order: 'steady', newShare: .7 },
+  focus: { name: 'Focus', energy: [.2, .65, .42], dance: [.3, .9, .6], speech: [0, .2, .06], tempo: [80, 130],  order: 'steady', newShare: .65 },
+  aux:   { name: 'Aux',   energy: [.6, 1, .8],  dance: [.62, 1, .8],  speech: [0, .5, .12], tempo: [100, 160], order: 'build',  newShare: .6 }
+};
+const REST_PLAYS = 6;        // plays in the window that make a song "overplayed"
+const REST_WINDOW = 14 * DAY;
+const REST_FOR = 21 * DAY;
+
+// You never want Bollywood. Film songs on Spotify are titled 'Song (From "Movie")'; these are the big playback singers.
+const BOLLY = new Set(['arijitsingh','shreyaghoshal','nehakakkar','atifaslam','jubinnautiyal','pritam','vishalshekhar','arrahman','sonunigam','shaan',
+  'armaanmalik','darshanraval','tulsikumar','sunidhichauhan','kkk','kk','mohitchauhan','shankarmahadevan','vishaldadlani','salimsulaimanmerchant','salimsulaiman',
+  'amitmishra','javedali','palakmuchhal','monalithakur','asheeskaur','sachetparampara','sachettandon','parampara','tanishkbagchi','mithoon','amaalmallik',
+  'sachinjigar','vishalmishra','jasleenroyal','ankittiwari','kumarsanu','udit narayan','uditnarayan','alkayagnik','latamangeshkar','kishorekumar','mohammedrafi',
+  'ashabhosle','himeshreshammiya','meetbros','shankarehsaanloy','amittrivedi','sukhwindersingh','benny dayal','bennydayal','neetimohan','dhvanibhanushali']);
+const isBolly = (title, artists) => /\(from\s+["“]|from the (film|movie)|\bost\b/i.test(title || '') || (artists || []).some(a => BOLLY.has(String(a).toLowerCase().replace(/[^a-z0-9]+/g, '')));
+
+// ---------- helpers ----------
+const norm = s => String(s || '').toLowerCase()
+  .replace(/\s*[\(\[].*?(feat|ft|with|prod|remix|version|edit|remaster).*?[\)\]]/g, '')
+  .replace(/\s+-\s+(.*remaster.*|.*version.*|.*edit.*)$/g, '')
+  .replace(/[^a-z0-9À-ɏऀ-ॿ ]+/g, ' ').replace(/\s+/g, ' ').trim();
+const nameKey = s => String(s || '').toLowerCase().replace(/[^a-z0-9À-ɏऀ-ॿ]+/g, '');
+const clamp = (x, a = 0, b = 1) => Math.max(a, Math.min(b, x));
+const chunk = (a, n) => { const o = []; for (let i = 0; i < a.length; i += n) o.push(a.slice(i, i + n)); return o; };
+function shuffle(a, rnd = Math.random) { a = a.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; }
+// how well x sits in [lo, hi] with ideal t: 1 at t, ~.6 at the edges, falling off outside
+function fit(x, [lo, hi, t]) {
+  if (x == null) return .5;
+  if (x < lo) return clamp(.6 - (lo - x) * 3);
+  if (x > hi) return clamp(.6 - (x - hi) * 3);
+  const span = Math.max(t - lo, hi - t) || 1;
+  return 1 - .4 * Math.abs(x - t) / span;
+}
+// tempo detectors often read half or double: take the best of the three
+function tempoFit(bpm, [lo, hi]) {
+  if (!bpm) return .5;
+  let best = 0;
+  for (const t of [bpm, bpm / 2, bpm * 2]) {
+    const d = t < lo ? lo - t : t > hi ? t - hi : 0;
+    best = Math.max(best, clamp(1 - d / 25));
+  }
+  return best;
+}
+const vec = f => [f.energy ?? .5, f.danceability ?? .5, Math.min(1, (f.speechiness ?? .1) * 3), f.valence ?? .5, f.acousticness ?? .2];
+const dist = (a, b) => Math.sqrt(a.reduce((s, x, i) => s + (x - b[i]) ** 2, 0));
+const mean = vs => vs.length ? vs[0].map((_, i) => vs.reduce((s, v) => s + v[i], 0) / vs.length) : null;
+
+// ---------- engine ----------
+function createEngine({ spotify, deezer, recco, store, now = () => Date.now(), log = () => {} }) {
+  const cache = {
+    get(k, maxAge) { const v = store.get('c.' + k); return v && (!maxAge || now() - v.t < maxAge) ? v.v : undefined; },
+    set(k, v) { store.set('c.' + k, { t: now(), v }); }
+  };
+
+  // ----- learning state (persisted) -----
+  const S = () => store.get('engine') || { plays: [], rest: {}, never: { tracks: {}, artists: {} }, artistBias: {}, sessions: {} };
+  const save = s => store.set('engine', s);
+
+  // ----- history -----
+  async function syncHistory() {
+    const s = S();
+    let r;
+    try { r = await spotify('/me/player/recently-played?limit=50'); } catch (e) { log('recent failed', e); return s; }
+    const seen = new Set(s.plays.map(p => p.at));
+    for (const it of r?.items || []) {
+      const at = Date.parse(it.played_at);
+      if (!seen.has(at) && it.track?.id) s.plays.push({ id: it.track.id, at, a: it.track.artists?.[0]?.name || '', n: it.track.name });
+    }
+    s.plays = s.plays.filter(p => now() - p.at < 90 * DAY).sort((a, b) => a.at - b.at).slice(-3000);
+    autoRest(s);
+    save(s);
+    return s;
+  }
+  function autoRest(s) {
+    const counts = {}, last = {};
+    for (const p of s.plays) if (now() - p.at < REST_WINDOW) { counts[p.id] = (counts[p.id] || 0) + 1; last[p.id] = p; }
+    for (const [id, n] of Object.entries(counts)) {
+      // a song you brought back stays out of auto-rest for a while
+      if (n >= REST_PLAYS && !s.rest[id] && !(s.keep?.[id] > now())) s.rest[id] = { until: now() + REST_FOR, auto: true, plays: n, name: last[id].n || '', artist: last[id].a || '' };
+    }
+    for (const [id, r] of Object.entries(s.rest)) if (r.until < now()) delete s.rest[id];
+  }
+  function logPlay(track) { // called by the app when it sees a new song playing
+    const s = S(); s.plays.push({ id: track.id, at: now(), a: track.artists?.[0]?.name || '', n: track.name });
+    autoRest(s); save(s);
+  }
+  function rest(track, on = true) {
+    const s = S();
+    if (on) s.rest[track.id] = { until: now() + REST_FOR, auto: false, name: track.name, artist: track.artists?.[0]?.name || track.artist || '' };
+    else { delete s.rest[track.id]; (s.keep ||= {})[track.id] = now() + REST_WINDOW; }
+    save(s);
+  }
+  function feedback(t, kind) { // kind: love | less | never | skip
+    const s = S(), a = nameKey(t.artist);
+    const d = { love: .25, less: -.25, skip: -.08, never: -1 }[kind] || 0;
+    s.artistBias[a] = clamp((s.artistBias[a] || 0) + d, -1, 1);
+    if (kind === 'never') s.never.tracks[t.id] = { name: t.name, artist: t.artist };
+    save(s);
+  }
+  function blockArtist(name, on = true) { const s = S(); if (on) s.never.artists[nameKey(name)] = name; else delete s.never.artists[nameKey(name)]; save(s); }
+  function unblockTrack(id) { const s = S(); delete s.never.tracks[id]; save(s); }
+
+  // ----- taste: top tracks + artists -----
+  async function taste(force) {
+    const hit = !force && cache.get('taste', DAY);
+    if (hit) return hit;
+    const get = p => spotify(p).catch(e => { log('taste part failed', p, e); return null; });
+    const [ts, tm, as, am] = await Promise.all([
+      get('/me/top/tracks?limit=50&time_range=short_term'), get('/me/top/tracks?limit=50&time_range=medium_term'),
+      get('/me/top/artists?limit=30&time_range=short_term'), get('/me/top/artists?limit=30&time_range=medium_term')]);
+    const tracks = new Map(), artists = new Map();
+    const addT = (list, w) => (list?.items || []).forEach((t, i) => {
+      const k = t.id; const o = tracks.get(k) || { id: t.id, uri: t.uri, name: t.name, artist: t.artists?.[0]?.name || '', artists: (t.artists || []).map(a => a.name), img: t.album?.images?.at(-1)?.url || '', w: 0 };
+      o.w += w * (1 - i / 60); tracks.set(k, o);
+      (t.artists || []).slice(0, 2).forEach((a, j) => { const ao = artists.get(nameKey(a.name)) || { name: a.name, w: 0 }; ao.w += w * (j ? .4 : 1) * (1 - i / 60); artists.set(nameKey(a.name), ao); });
+    });
+    addT(ts, 1.3); addT(tm, 1);
+    const addA = (list, w) => (list?.items || []).forEach((a, i) => { const ao = artists.get(nameKey(a.name)) || { name: a.name, w: 0 }; ao.w += w * 2 * (1 - i / 40); ao.img = a.images?.at(-1)?.url || ao.img; artists.set(nameKey(a.name), ao); });
+    addA(as, 1.3); addA(am, 1);
+    const out = { tracks: [...tracks.values()].sort((a, b) => b.w - a.w), artists: [...artists.values()].sort((a, b) => b.w - a.w) };
+    if (!out.tracks.length && !out.artists.length) throw new Error('Spotify has no listening history for you yet. Play some music, then try again.');
+    cache.set('taste', out);
+    return out;
+  }
+
+  // ----- audio features (ReccoBeats, cached forever) -----
+  async function features(ids) {
+    const out = {}, need = [];
+    for (const id of ids) { const c = cache.get('f.' + id); if (c !== undefined) out[id] = c; else need.push(id); }
+    for (const part of chunk([...new Set(need)], 40)) {
+      try {
+        const r = await recco('/v1/audio-features?ids=' + part.join(','));
+        const got = {};
+        for (const f of r?.content || []) { const id = (f.href || '').split('/').pop(); if (id) got[id] = { energy: f.energy, danceability: f.danceability, speechiness: f.speechiness, valence: f.valence, acousticness: f.acousticness, instrumentalness: f.instrumentalness, tempo: f.tempo }; }
+        for (const id of part) { out[id] = got[id] || null; cache.set('f.' + id, out[id]); }
+      } catch (e) { log('features failed', e); for (const id of part) out[id] = null; }
+    }
+    return out;
+  }
+
+  // ----- Deezer -----
+  async function dzArtist(name) {
+    const k = 'dza.' + nameKey(name); const c = cache.get(k, 30 * DAY); if (c !== undefined) return c;
+    let a = null;
+    try {
+      const r = await deezer('search/artist?q=' + encodeURIComponent(name) + '&limit=5');
+      const list = r?.data || [];
+      a = list.find(x => nameKey(x.name) === nameKey(name)) || null;
+      a = a && { id: a.id, name: a.name, fans: a.nb_fan };
+    } catch (e) { log('dz artist failed', e); return null; }
+    cache.set(k, a); return a;
+  }
+  async function dzRelated(id) {
+    const k = 'dzr.' + id; const c = cache.get(k, 14 * DAY); if (c !== undefined) return c;
+    try { const r = await deezer(`artist/${id}/related?limit=20`); const v = (r?.data || []).map(x => ({ id: x.id, name: x.name, fans: x.nb_fan })); cache.set(k, v); return v; }
+    catch (e) { log('dz related failed', e); return []; }
+  }
+  async function dzRadio(id) {
+    const k = 'dzq.' + id; const c = cache.get(k, 3 * DAY); if (c !== undefined) return c;
+    try { const r = await deezer(`artist/${id}/radio?limit=40`); const v = (r?.data || []).map(dzTrack); cache.set(k, v); return v; }
+    catch (e) { log('dz radio failed', e); return []; }
+  }
+  async function dzTop(id) {
+    const k = 'dzt.' + id; const c = cache.get(k, 7 * DAY); if (c !== undefined) return c;
+    try { const r = await deezer(`artist/${id}/top?limit=8`); const v = (r?.data || []).map(dzTrack); cache.set(k, v); return v; }
+    catch (e) { log('dz top failed', e); return []; }
+  }
+  const dzTrack = t => ({ title: t.title_short || t.title, artist: t.artist?.name || '', rank: t.rank || 0, explicit: !!t.explicit_lyrics });
+
+  // ----- lanes: group your artists by how Deezer links them -----
+  async function lanes(force) {
+    const hit = !force && cache.get('lanes', 3 * DAY);
+    if (hit) return hit;
+    const t = await taste(force);
+    const seeds = t.artists.slice(0, 16);
+    const info = await Promise.all(seeds.map(async a => {
+      const dz = await dzArtist(a.name);
+      const rel = dz ? await dzRelated(dz.id) : [];
+      return { ...a, key: nameKey(a.name), dz, rel: new Set(rel.map(r => nameKey(r.name))) };
+    }));
+    // union-find over linked artists
+    const parent = info.map((_, i) => i), find = i => parent[i] === i ? i : (parent[i] = find(parent[i]));
+    for (let i = 0; i < info.length; i++) for (let j = i + 1; j < info.length; j++) {
+      const A = info[i], B = info[j];
+      const direct = A.rel.has(B.key) || B.rel.has(A.key);
+      let shared = 0; for (const x of A.rel) if (B.rel.has(x)) shared++;
+      if (direct || shared >= 2) parent[find(i)] = find(j);
+    }
+    // feature centroid per artist, from your top tracks
+    const f = await features(t.tracks.map(x => x.id));
+    const artistVec = {};
+    for (const tr of t.tracks) { const v = f[tr.id]; if (!v) continue; for (const a of tr.artists.slice(0, 2)) (artistVec[nameKey(a)] ||= []).push(vec(v)); }
+    const groups = {};
+    info.forEach((a, i) => (groups[find(i)] ||= []).push(a));
+    let L = Object.values(groups).map(g => ({ artists: g, vec: mean(g.flatMap(a => artistVec[a.key] || [])) }));
+    // artists Deezer couldn't link (tiny or unknown): join the lane whose sound is closest
+    const linked = L.filter(l => l.artists.length > 1 || l.artists[0].rel.size);
+    const loners = L.filter(l => !linked.includes(l));
+    for (const l of loners) {
+      const a = l.artists[0], v = l.vec;
+      let best = null, bd = Infinity;
+      if (v) for (const m of linked) if (m.vec) { const d = dist(v, m.vec); if (d < bd) { bd = d; best = m; } }
+      if (best && bd < .45) best.artists.push(a); else linked.push(l);
+    }
+    L = linked.map(l => {
+      const w = l.artists.reduce((s, a) => s + a.w, 0);
+      const arts = l.artists.sort((a, b) => b.w - a.w);
+      return { id: arts.map(a => a.key).slice(0, 2).join('+'), name: arts.slice(0, 2).map(a => a.name).join(' & '), artists: arts.map(a => ({ name: a.name, key: a.key, dz: a.dz, w: a.w, img: a.img })), w,
+        vec: mean(arts.flatMap(a => artistVec[a.key] || [])) };
+    }).sort((a, b) => b.w - a.w);
+    // keep lanes that matter; fold crumbs into an "other" pool
+    const total = L.reduce((s, l) => s + l.w, 0) || 1;
+    const big = L.filter((l, i) => i < 4 && l.w / total > .08);
+    const out = { lanes: big.length ? big : L.slice(0, 1), all: L };
+    cache.set('lanes', out);
+    return out;
+  }
+
+  // ----- Spotify matching -----
+  async function matchOnSpotify(c) {
+    const k = 'sm.' + nameKey(c.artist) + '.' + nameKey(c.title); const hit = cache.get(k, 60 * DAY); if (hit !== undefined) return hit;
+    let m = null;
+    try {
+      const q = `track:${norm(c.title)} artist:${c.artist}`;
+      const r = await spotify('/search?' + new URLSearchParams({ q, type: 'track', limit: 5 }));
+      const items = r?.tracks?.items || [];
+      const want = nameKey(c.artist), wt = norm(c.title);
+      const ok = items.find(t => t.artists.some(a => nameKey(a.name) === want) && norm(t.name).startsWith(wt.slice(0, 12)))
+        || items.find(t => t.artists.some(a => nameKey(a.name) === want));
+      if (ok) m = { id: ok.id, uri: ok.uri, name: ok.name, artist: ok.artists[0].name, artists: ok.artists.map(a => a.name), img: ok.album?.images?.at(-1)?.url || '', big: ok.album?.images?.[0]?.url || '', ms: ok.duration_ms, explicit: ok.explicit };
+    } catch (e) { log('match failed', e); return null; } // don't cache failures
+    cache.set(k, m); return m;
+  }
+
+  // ----- build a session -----
+  async function build({ mode, laneId, size = 25, onStep = () => {}, rnd = Math.random }) {
+    const M = MODES[mode]; if (!M) throw new Error('Unknown mode');
+    onStep('Reading your listening history');
+    const s = await syncHistory();
+    const t = await taste();
+    onStep('Finding your lanes');
+    const { lanes: LS, all } = await lanes();
+    const pick = laneId === 'mix' || !laneId ? null : (all.find(l => l.id === laneId) || LS[0]);
+    const laneArtists = pick ? pick.artists : LS.flatMap(l => l.artists.slice(0, 5));
+    const laneKeys = new Set(laneArtists.map(a => a.key));
+    const target = pick?.vec || mean(LS.map(l => l.vec).filter(Boolean));
+
+    // what you already know
+    const known = new Set([...t.tracks.map(x => x.id), ...s.plays.map(p => p.id)]);
+    const knownNames = new Set(t.tracks.map(x => nameKey(x.artist) + '|' + norm(x.name)));
+    const blockedA = s.never.artists, blockedT = s.never.tracks;
+
+    // candidates: radio of your lane artists + top songs of their related artists
+    onStep('Finding fresh songs in your lane');
+    // seeds: in Mix, take turns across lanes so every side of your taste gets airtime
+    let seeds;
+    if (pick) seeds = laneArtists.filter(a => a.dz).slice(0, 6);
+    else {
+      const per = LS.map(l => l.artists.filter(a => a.dz)); seeds = [];
+      for (let r = 0; seeds.length < 8 && per.some(p => p[r]); r++) for (const p of per) if (p[r] && seeds.length < 8) seeds.push(p[r]);
+    }
+    const cand = new Map();
+    const add = (tr, src, w, seed) => {
+      const k = nameKey(tr.artist) + '|' + norm(tr.title);
+      if (!tr.title || knownNames.has(k) || blockedA[nameKey(tr.artist)] || isBolly(tr.title, [tr.artist])) return;
+      const o = cand.get(k); if (o) { o.w = Math.max(o.w, w) + .1; return; }
+      cand.set(k, { ...tr, src, w, seed });
+    };
+    await Promise.all(seeds.map(async (a, i) => {
+      const rad = await dzRadio(a.dz.id);
+      rad.forEach((tr, j) => add(tr, a.name + ' radio', (1 - i * .04) * (1 - j / 80), i));
+      const rel = (await dzRelated(a.dz.id)).slice(0, 5);
+      await Promise.all(rel.map(async (r, k) => {
+        const top = await dzTop(r.id);
+        top.slice(0, 4).forEach((tr, j) => add(tr, 'like ' + a.name, (.75 - i * .03 - k * .04) * (1 - j / 20), i));
+      }));
+    }));
+    // drop your lane artists' own songs that you already know; keep their unknown ones (deep cuts)
+    // take turns between seeds so one big artist's radio can't crowd out the rest; max 3 per artist
+    const bySeed = seeds.map((_, i) => [...cand.values()].filter(c => c.seed === i).sort((a, b) => b.w - a.w));
+    const per = {}, list = [];
+    for (let r = 0; list.length < 70 && bySeed.some(b => b[r]); r++) for (const b of bySeed) {
+      const c = b[r]; if (!c || list.length >= 70) continue;
+      if ((per[nameKey(c.artist)] = (per[nameKey(c.artist)] || 0) + 1) <= 3) list.push(c);
+    }
+
+    onStep('Matching songs on Spotify');
+    const matched = [];
+    for (const part of chunk(list, 6)) {
+      const r = await Promise.all(part.map(async c => ({ c, m: await matchOnSpotify(c) })));
+      for (const { c, m } of r) if (m && !known.has(m.id) && !blockedT[m.id] && !s.rest[m.id] && !isBolly(m.name, m.artists) && !m.artists.some(a => blockedA[nameKey(a)])) matched.push({ ...m, src: c.src, w: c.w, rank: c.rank });
+      if (matched.length >= 55) break;
+    }
+
+    // songs already in your Liked Songs aren't new to you
+    try {
+      for (const part of chunk(matched, 40)) {
+        const r = await spotify('/me/library/contains?' + new URLSearchParams({ uris: part.map(x => x.uri).join(',') }));
+        const arr = Array.isArray(r) ? r : [];
+        part.forEach((x, i) => { if (arr[i]) x.saved = true; });
+      }
+    } catch (e) { log('contains failed', e); }
+    for (let i = matched.length - 1; i >= 0; i--) if (matched[i].saved) matched.splice(i, 1);
+
+    onStep('Checking tempo and energy');
+    const favs = t.tracks.filter(x => !s.rest[x.id] && !blockedT[x.id] && !isBolly(x.name, x.artists) && !blockedA[nameKey(x.artist)] && (!pick || x.artists.some(a => laneKeys.has(nameKey(a)))));
+    const f = await features([...matched.map(x => x.id), ...favs.map(x => x.id)]);
+
+    const maxRank = Math.max(1, ...matched.map(x => x.rank || 0));
+    const score = (x, isNew) => {
+      const v = f[x.id];
+      const modeFit = v ? (fit(v.energy, M.energy) * .45 + fit(v.danceability, M.dance) * .2 + fit(v.speechiness, M.speech) * .15 + tempoFit(v.tempo, M.tempo) * .2) : .55;
+      const laneFit = v && target ? clamp(1 - dist(vec(v), target) / 1.2) : .55;
+      const bias = s.artistBias[nameKey(x.artist)] || 0;
+      const pop = mode === 'aux' ? (x.rank || 0) / maxRank * .15 : 0;
+      return modeFit * .45 + laneFit * .3 + (isNew ? x.w * .25 : .25) + bias * .2 + pop;
+    };
+    const fresh = matched.map(x => ({ ...x, isNew: true, f: f[x.id], score: score(x, true) })).sort((a, b) => b.score - a.score);
+    const loved = favs.map(x => ({ ...x, src: 'your favourite', isNew: false, f: f[x.id], score: score(x, false) })).filter(x => x.score > .5).sort((a, b) => b.score - a.score);
+
+    // compose: mostly new, some favourites, max 2 per artist
+    const nNew = Math.round(size * M.newShare);
+    const cnt = {}, okA = x => (cnt[nameKey(x.artist)] = (cnt[nameKey(x.artist)] || 0) + 1) <= 2;
+    let out = [...fresh.filter(okA).slice(0, nNew)];
+    out = out.concat(shuffle(loved.slice(0, 20), rnd).filter(okA).slice(0, size - out.length));
+    if (out.length < size) out = out.concat(fresh.filter(x => !out.includes(x)).filter(okA).slice(0, size - out.length));
+
+    // order for the mode
+    const en = x => x.f?.energy ?? .6;
+    if (M.order === 'rise') { // warm up, build, peak late
+      out.sort((a, b) => en(a) - en(b));
+      const warm = out.splice(0, Math.min(3, out.length)); out = warm.concat(shuffle(out.slice(0, Math.ceil(out.length / 2)), rnd).sort((a, b) => en(a) - en(b)), shuffle(out.slice(Math.ceil(out.length / 2)), rnd));
+    } else if (M.order === 'build') {
+      out.sort((a, b) => en(a) + (a.rank || 0) / maxRank * .2 - en(b) - (b.rank || 0) / maxRank * .2);
+    } else {
+      out = shuffle(out, rnd); // steady: spread new and old evenly
+      for (let i = 1; i < out.length; i++) if (!out[i].isNew && !out[i - 1].isNew) { const j = out.findIndex((x, k) => k > i && x.isNew); if (j > 0) [out[i], out[j]] = [out[j], out[i]]; }
+    }
+    // never the same artist back to back
+    for (let i = 1; i < out.length; i++) if (nameKey(out[i].artist) === nameKey(out[i - 1].artist)) {
+      const j = out.findIndex((x, k) => k > i && nameKey(x.artist) !== nameKey(out[i].artist)); if (j > 0) [out[i], out[j]] = [out[j], out[i]];
+    }
+    const session = { mode, lane: pick ? pick.name : 'Mix', at: now(), tracks: out.map(x => ({ id: x.id, uri: x.uri, name: x.name, artist: x.artist, img: x.img, src: x.src, isNew: x.isNew,
+      bpm: x.f?.tempo ? Math.round(x.f.tempo) : null, energy: x.f?.energy != null ? Math.round(x.f.energy * 100) : null })) };
+    const st = S(); st.sessions[mode] = session; save(st);
+    return session;
+  }
+
+  return { MODES, build, lanes, taste, syncHistory, logPlay, rest, feedback, blockArtist, unblockTrack, state: S, features };
+}
+
+root.PulseEngine = { createEngine, MODES, _test: { norm, nameKey, fit, tempoFit, isBolly } };
+})(typeof window !== 'undefined' ? window : globalThis);

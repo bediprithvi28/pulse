@@ -14,7 +14,7 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Syne:wght@600;700;800&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=2">
+<link rel="stylesheet" href="style.css?v=3">
 </head>
 <body>
 <div class="aura" aria-hidden="true"><i class="g1"></i><i class="g2"></i><i class="grid"></i></div>
@@ -65,6 +65,7 @@
           <h2 id="title">Open Spotify and play something</h2>
           <p id="artist">Pulse controls the Spotify app on your phone.</p>
         </div>
+        <button class="heart rest" id="restBtn" aria-label="Rest this song for 3 weeks" title="Rest for 3 weeks"><svg viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/></svg></button>
         <button class="heart" id="like" aria-label="Save to Liked Songs" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M12 20.5s-7.5-4.4-9.3-9.2C1.4 7.7 3.6 4.5 7 4.5c2 0 3.4 1.1 5 3 1.6-1.9 3-3 5-3 3.4 0 5.6 3.2 4.3 6.8-1.8 4.8-9.3 9.2-9.3 9.2z"/></svg></button>
       </div>
     </div>
@@ -101,15 +102,46 @@
 
   <!-- MODES -->
   <section class="view" id="v-modes" hidden>
-    <h3 class="vh">Modes</h3>
-    <div class="modes">
-      <div class="mode glass" style="--m:#ff3b30"><b>Gym</b><span>Rage and rap, 130 to 160 BPM, energy that only goes up</span></div>
-      <div class="mode glass" style="--m:#5ef2d0"><b>Walk</b><span>Chill with a pulse, steady tempo</span></div>
-      <div class="mode glass" style="--m:#8aa7ff"><b>Focus</b><span>Low vocals, smooth flow, nothing jarring</span></div>
-      <div class="mode glass" style="--m:#ffd23f"><b>Aux</b><span>Crowd-pleasers in your style for going out</span></div>
+    <h3 class="vh">What are you doing?</h3>
+    <div class="modes" id="modes" role="radiogroup" aria-label="Mode">
+      <button class="mode glass" role="radio" data-mode="gym" style="--m:#ff3b30"><b>Gym</b><span>Hard and hype, builds as you go</span></button>
+      <button class="mode glass" role="radio" data-mode="walk" style="--m:#5ef2d0"><b>Walk</b><span>Chill with a pulse, steady tempo</span></button>
+      <button class="mode glass" role="radio" data-mode="focus" style="--m:#8aa7ff"><b>Focus</b><span>Smooth, fewer vocals, nothing jarring</span></button>
+      <button class="mode glass" role="radio" data-mode="aux" style="--m:#ffd23f"><b>Aux</b><span>Bangers in your style for the whole car</span></button>
     </div>
-    <p class="soon">Modes unlock with the taste engine, which is the next phase we build.</p>
-    <button class="ghost" id="logout">Sign out</button>
+
+    <div class="lanesbox">
+      <div class="head"><h3>Your lanes</h3><small id="lanesNote"></small></div>
+      <div class="lanes" id="lanes" role="radiogroup" aria-label="Lane"><span class="skel"></span><span class="skel"></span><span class="skel"></span></div>
+    </div>
+
+    <button class="primary" id="build">Build session</button>
+    <ol class="steps2" id="steps" hidden></ol>
+    <p class="err" id="buildErr"></p>
+
+    <div class="glass session" id="session" hidden>
+      <div class="shead">
+        <div><h3 id="sTitle"></h3><small id="sMeta"></small></div>
+      </div>
+      <div class="sacts">
+        <button class="chip hot" id="sPlay"><svg viewBox="0 0 24 24"><path d="M8 5v14l12-7z"/></svg>Play</button>
+        <button class="chip" id="sQueue">Add to queue</button>
+        <button class="chip" id="sSave">Save playlist</button>
+      </div>
+      <p class="eq" id="sEq"></p>
+      <ul class="list tracks" id="sTracks"></ul>
+      <p class="hint">Tap a song to start from it. <b>♥</b> more like this · <b>↓</b> less like this · <b>⊘</b> never again.</p>
+    </div>
+
+    <details class="glass taste" id="taste">
+      <summary><h3>Your taste</h3><small id="tasteSum"></small></summary>
+      <h4>Resting</h4>
+      <p class="hint">Songs you've played a lot lately take a 3 week break, so they don't burn out. Tap Bring back if you miss one.</p>
+      <ul class="list" id="restList"></ul>
+      <h4>Never play</h4>
+      <ul class="list" id="neverList"></ul>
+      <div class="row"><button class="chip" id="relearn">Re-learn my taste</button><button class="chip" id="logout">Sign out</button></div>
+    </details>
   </section>
 
   <nav class="tabs glass" aria-label="Sections">
@@ -130,6 +162,7 @@
   </div>
 </div>
 
-<script src="app.js?v=2"></script>
+<script src="engine.js?v=3"></script>
+<script src="app.js?v=3"></script>
 </body>
 </html>

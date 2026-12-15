@@ -1,4 +1,4 @@
-// Pulse: personal Spotify remote. Aura glass UI: sign-in (PKCE), now playing, controls, likes, queue, devices.
+// Pulse: personal Spotify remote and song finder. Sign-in (PKCE), now playing, controls, likes, queue, devices, modes.
 {
 const $ = id => document.getElementById(id);
 const REDIRECT = location.origin + location.pathname.replace(/index\.html$/, '');
@@ -103,6 +103,7 @@ function tab(v) {
   document.querySelectorAll('.tabs button').forEach(b => b.dataset.v === v ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current'));
   if (v === 'search') setTimeout(() => $('q').focus(), 50);
   if (v === 'now') loadQueue();
+  if (v === 'modes') { drawModes(); drawTaste(); if (!lanesData) loadLanes(); }
   window.scrollTo(0, 0);
 }
 document.querySelector('.tabs').onclick = e => { const b = e.target.closest('button[data-v]'); if (b) tab(b.dataset.v); };
@@ -155,7 +156,7 @@ function draw() {
   $('shuffle').setAttribute('aria-pressed', !!state?.shuffle_state);
   const rep = state?.repeat_state || 'off';
   $('repeat').setAttribute('aria-pressed', rep !== 'off'); $('rep1').hidden = rep !== 'track';
-  if (it && it.id !== lastTrack) { lastTrack = it.id; checkLiked(it); loadQueue(); }
+  if (it && it.id !== lastTrack) { lastTrack = it.id; checkLiked(it); loadQueue(); drawRestBtn(it); watchSkips(it); } else seen(it);
   tick();
 }
 function tick() {
@@ -269,6 +270,205 @@ $('results').onclick = e => {
   act(async () => { await api('/me/player/queue?' + new URLSearchParams({ uri: b.dataset.uri }), { method: 'POST' }); b.textContent = 'Queued'; b.disabled = true; });
 };
 
+// ---------- taste engine adapters ----------
+// Deezer has no CORS, so it is read with JSONP; calls are paced to stay under its 50-per-5s limit.
+let dzSeq = 0, dzLast = 0;
+const dzGate = [];
+async function dzSlot() { const wait = Math.max(0, dzLast + 120 - Date.now()); dzLast = Math.max(Date.now(), dzLast + 120); if (wait) await new Promise(r => setTimeout(r, wait)); }
+function dzOnce(path) {
+  return new Promise((res, rej) => {
+    const cb = '__dz' + (++dzSeq), s = document.createElement('script');
+    const done = () => { clearTimeout(to); delete window[cb]; s.remove(); };
+    const to = setTimeout(() => { done(); rej(new Error('Deezer timed out')); }, 12000);
+    window[cb] = d => { done(); d && d.error ? rej(Object.assign(new Error(d.error.message || 'Deezer error'), { code: d.error.code })) : res(d); };
+    s.onerror = () => { done(); rej(new Error('Deezer unreachable')); };
+    s.src = 'https://api.deezer.com/' + path + (path.includes('?') ? '&' : '?') + 'output=jsonp&callback=' + cb;
+    document.head.appendChild(s);
+  });
+}
+async function deezer(path) {
+  for (let i = 0; ; i++) {
+    await dzSlot();
+    try { return await dzOnce(path); }
+    catch (e) { if (i < 2 && (e.code === 4 || /quota|timed out/i.test(e.message))) { await new Promise(r => setTimeout(r, 1500 * (i + 1))); continue; } throw e; }
+  }
+}
+async function recco(path) {
+  const r = await fetch('https://api.reccobeats.com' + path, { headers: { Accept: 'application/json' } });
+  if (!r.ok) throw new Error('ReccoBeats ' + r.status);
+  return r.json();
+}
+// prune engine cache older than 90 days so storage never fills up
+try { for (const k of Object.keys(localStorage)) if (k.startsWith('pulse.c.')) { const v = JSON.parse(localStorage.getItem(k)); if (!v || Date.now() - v.t > 90 * 864e5) localStorage.removeItem(k); } } catch {}
+const engine = PulseEngine.createEngine({ spotify: api, deezer, recco, store, log: (...a) => console.warn('[pulse]', ...a) });
+
+let toastTimer;
+function toast(t) {
+  let el = document.querySelector('.toast');
+  if (!el) { el = document.createElement('div'); el.className = 'toast'; el.setAttribute('role', 'status'); document.body.appendChild(el); }
+  el.textContent = t; el.hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(() => el.hidden = true, 2600);
+}
+
+// play a list of songs, waking a device if none is active
+async function playUris(uris, offset = 0) {
+  const body = JSON.stringify({ uris, offset: { position: offset } });
+  try { await api('/me/player/play', { method: 'PUT', body }); }
+  catch (e) {
+    if (!/No active device/.test(e.message)) throw e;
+    const d = (await api('/me/player/devices'))?.devices || [];
+    const dev = d.find(x => x.type === 'Smartphone') || d[0];
+    if (!dev) throw new Error('Open the Spotify app for a second so Pulse can find your phone, then tap Play again.');
+    await api('/me/player/play?device_id=' + encodeURIComponent(dev.id), { method: 'PUT', body });
+  }
+  setTimeout(poll, 700);
+}
+
+// ---------- modes ----------
+const EQ = {
+  gym: '<b>EQ for the gym:</b> Hip-Hop or Bass Booster.',
+  walk: '<b>EQ for walks:</b> Lounge, or Flat with headphones.',
+  focus: '<b>EQ for focus:</b> Treble Reducer, softer on the ears.',
+  aux: '<b>EQ on a car or speaker:</b> Loudness, or Small Speakers on a Bluetooth speaker.'
+};
+const EQ_HOW = ' In Spotify: your profile picture, Settings and privacy, Playback, Equalizer.';
+let mode = store.get('mode') || 'gym', laneSel = store.get('lane') || {}, lanesData = null, building = false;
+const modeBtns = [...document.querySelectorAll('#modes .mode')];
+function drawModes() {
+  modeBtns.forEach(b => b.setAttribute('aria-checked', b.dataset.mode === mode));
+  $('build').textContent = (engine.state().sessions[mode] ? 'New ' : 'Build ') + engine.MODES[mode].name + ' session';
+  drawLanes(); drawSession();
+}
+$('modes').onclick = e => { const b = e.target.closest('[data-mode]'); if (!b || building) return; mode = b.dataset.mode; store.set('mode', mode); drawModes(); };
+
+const initials = n => esc(String(n).replace(/[^\p{L}\p{N} ]/gu, '').trim().slice(0, 1).toUpperCase() || '♪');
+function drawLanes() {
+  if (!lanesData) return;
+  let cur = laneSel[mode]; if (cur !== 'mix' && !lanesData.lanes.some(l => l.id === cur)) cur = lanesData.lanes[0]?.id || 'mix';
+  const chip = (id, label, arts) => `<button class="lane" role="radio" data-lane="${esc(id)}" aria-checked="${cur === id}"><span class="av">${arts.slice(0, 2).map(a => a.img ? `<img src="${esc(a.img)}" alt="">` : `<i>${initials(a.name)}</i>`).join('')}</span>${esc(label)}</button>`;
+  $('lanes').innerHTML = lanesData.lanes.map(l => chip(l.id, laneLabel(l), l.artists)).join('') +
+    (lanesData.lanes.length > 1 ? chip('mix', 'Mix of all', lanesData.lanes.map(l => l.artists[0])) : '');
+  $('lanesNote').textContent = 'from your top artists';
+}
+const laneLabel = l => l.artists.length > 2 ? l.artists[0].name + ' + ' + (l.artists.length - 1) + ' more' : l.name;
+$('lanes').onclick = e => { const b = e.target.closest('[data-lane]'); if (!b || building) return; laneSel[mode] = b.dataset.lane; store.set('lane', laneSel); drawLanes(); };
+
+async function loadLanes(force) {
+  if (!lanesData || force) $('lanes').innerHTML = '<span class="skel"></span><span class="skel"></span><span class="skel"></span>';
+  try { lanesData = await engine.lanes(force); drawLanes(); }
+  catch (e) { $('lanes').innerHTML = `<small class="err">${esc(e.message)}</small>`; }
+}
+
+const STEPS = ['Reading your listening history', 'Finding your lanes', 'Finding fresh songs in your lane', 'Matching songs on Spotify', 'Checking tempo and energy'];
+$('build').onclick = async () => {
+  if (building) return;
+  building = true; $('build').disabled = true; $('buildErr').textContent = '';
+  const st = $('steps'); st.hidden = false;
+  st.innerHTML = STEPS.map(x => `<li>${esc(x)}</li>`).join('');
+  const mark = step => { const i = STEPS.indexOf(step); [...st.children].forEach((li, j) => li.className = j < i ? 'done' : j === i ? 'now' : ''); };
+  try {
+    const lane = $('lanes').querySelector('[aria-checked=true]')?.dataset.lane || laneSel[mode] || 'mix';
+    const s = await engine.build({ mode, laneId: lane, onStep: mark });
+    if (!s.tracks.length) throw new Error('Couldn\'t find songs for this one. Try Mix of all.');
+    drawSession(); if (!lanesData) loadLanes();
+    $('session').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  } catch (e) { $('buildErr').textContent = e.message; }
+  finally { building = false; $('build').disabled = false; st.hidden = true; $('build').textContent = 'New ' + engine.MODES[mode].name + ' session'; }
+};
+
+const ago = t => { const m = Math.round((Date.now() - t) / 6e4); return m < 1 ? 'just now' : m < 60 ? m + ' min ago' : m < 1440 ? Math.round(m / 60) + ' h ago' : Math.round(m / 1440) + ' d ago'; };
+function curSession() { return engine.state().sessions[mode]; }
+function drawSession() {
+  const s = curSession();
+  $('session').hidden = !s; if (!s) return;
+  const nNew = s.tracks.filter(t => t.isNew).length;
+  $('sTitle').textContent = engine.MODES[mode].name + ' · ' + s.lane;
+  $('sMeta').textContent = `${s.tracks.length} songs · ${nNew} new to you · made ${ago(s.at)}`;
+  $('sEq').innerHTML = EQ[mode] + EQ_HOW;
+  const fbk = store.get('fb') || {};
+  $('sTracks').innerHTML = s.tracks.map((t, i) => {
+    const f = fbk[t.id];
+    const meta = [t.bpm && t.bpm + ' bpm', t.src].filter(Boolean).join(' · ');
+    return `<li data-i="${i}" class="${f === 'never' ? 'gone' : ''}"><img src="${esc(t.img)}" alt="" loading="lazy"><div class="t"><b>${t.isNew ? '<span class="tag">NEW</span>' : '<span class="tag fav">YOURS</span>'}${esc(t.name)}</b><small>${esc(t.artist)}${meta ? ' · ' + esc(meta) : ''}</small></div>
+      <div class="fb"><button data-fb="love" aria-label="More like this" aria-pressed="${f === 'love'}">♥</button><button data-fb="less" aria-label="Less like this" aria-pressed="${f === 'less'}">↓</button><button data-fb="never" aria-label="Never play this" aria-pressed="${f === 'never'}">⊘</button></div></li>`;
+  }).join('');
+}
+const playable = s => s.tracks.filter(t => (store.get('fb') || {})[t.id] !== 'never');
+$('sPlay').onclick = () => act(async () => { const s = curSession(); await playUris(playable(s).map(t => t.uri)); toast('Playing ' + engine.MODES[mode].name + ' session'); });
+$('sQueue').onclick = () => act(async () => {
+  const b = $('sQueue'), list = playable(curSession()); b.disabled = true;
+  try { for (let i = 0; i < list.length; i++) { b.textContent = `Adding ${i + 1}/${list.length}`; await api('/me/player/queue?' + new URLSearchParams({ uri: list[i].uri }), { method: 'POST' }); } toast('Added ' + list.length + ' songs to your queue'); }
+  finally { b.disabled = false; b.textContent = 'Add to queue'; }
+});
+$('sSave').onclick = () => act(async () => {
+  const s = curSession(), b = $('sSave'); b.disabled = true; b.textContent = 'Saving…';
+  try {
+    const d = new Date(s.at).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+    const pl = await api('/me/playlists', { method: 'POST', body: JSON.stringify({ name: `Pulse · ${engine.MODES[mode].name} · ${d}`, public: false, description: `Made by Pulse from your ${s.lane} lane.` }) });
+    await api(`/playlists/${pl.id}/items`, { method: 'POST', body: JSON.stringify({ uris: playable(s).map(t => t.uri) }) });
+    toast('Saved to your Spotify playlists'); b.textContent = 'Saved';
+  } catch (e) { b.disabled = false; b.textContent = 'Save playlist'; throw e; }
+});
+$('sTracks').onclick = e => {
+  const li = e.target.closest('li[data-i]'); if (!li) return;
+  const s = curSession(), t = s.tracks[+li.dataset.i];
+  const fb = e.target.closest('button[data-fb]');
+  if (fb) {
+    const kind = fb.dataset.fb, all = store.get('fb') || {};
+    if (all[t.id] === kind) { delete all[t.id]; if (kind === 'never') engine.unblockTrack(t.id); toast('Undone'); }
+    else {
+      all[t.id] = kind; engine.feedback(t, kind);
+      if (kind === 'love' && hasScope('user-library-modify')) api('/me/library?' + new URLSearchParams({ uris: t.uri }), { method: 'PUT' }).catch(() => {});
+      toast({ love: 'Got it, more like ' + t.artist, less: 'Got it, less like this', never: 'Won\'t play this again' }[kind]);
+    }
+    store.set('fb', all); drawSession(); drawTaste(); return;
+  }
+  const list = playable(s), idx = list.findIndex(x => x.id === t.id);
+  if (idx < 0) return;
+  act(() => playUris(list.map(x => x.uri), idx));
+};
+
+// ---------- taste panel ----------
+function drawTaste() {
+  const st = engine.state();
+  const rest = Object.entries(st.rest).filter(([, r]) => r.until > Date.now()).sort((a, b) => b[1].until - a[1].until);
+  const left = r => Math.max(1, Math.ceil((r.until - Date.now()) / 864e5)) + ' days left';
+  $('restList').innerHTML = rest.map(([id, r]) => `<li><div class="t"><b>${esc(r.name || 'A song you played ' + r.plays + ' times')}</b><small>${esc([r.artist, r.auto ? 'auto, you played it ' + r.plays + ' times in 2 weeks' : 'you rested it', left(r)].filter(Boolean).join(' · '))}</small></div><button class="chip" data-unrest="${esc(id)}">Bring back</button></li>`).join('');
+  const nv = [...Object.entries(st.never.tracks).map(([id, t]) => ({ k: 't', id, label: t.name, sub: t.artist })), ...Object.entries(st.never.artists).map(([id, n]) => ({ k: 'a', id: n, label: n, sub: 'artist' }))];
+  $('neverList').innerHTML = nv.map(x => `<li><div class="t"><b>${esc(x.label)}</b><small>${esc(x.sub)}</small></div><button class="chip" data-unnever="${x.k}:${esc(x.id)}">Allow</button></li>`).join('');
+  $('tasteSum').textContent = `${rest.length} resting · ${nv.length} blocked`;
+}
+$('restList').onclick = e => { const b = e.target.closest('[data-unrest]'); if (!b) return; engine.rest({ id: b.dataset.unrest }, false); drawTaste(); toast('Back in rotation'); };
+$('neverList').onclick = e => {
+  const b = e.target.closest('[data-unnever]'); if (!b) return;
+  const [k, ...rest] = b.dataset.unnever.split(':'), id = rest.join(':');
+  if (k === 't') { engine.unblockTrack(id); const all = store.get('fb') || {}; delete all[id]; store.set('fb', all); } else engine.blockArtist(id, false);
+  drawTaste(); drawSession();
+};
+$('relearn').onclick = async () => { $('relearn').disabled = true; try { await engine.taste(true); await loadLanes(true); toast('Taste updated from your latest listening'); } catch (e) { toast(e.message); } finally { $('relearn').disabled = false; } };
+
+// rest the song that's playing now, and skip it
+$('restBtn').onclick = () => {
+  const it = state?.item; if (!it) return;
+  engine.rest({ id: it.id, name: it.name, artists: it.artists });
+  $('restBtn').setAttribute('aria-pressed', 'true');
+  toast('Resting "' + it.name + '" for 3 weeks');
+  act(() => api('/me/player/next', { method: 'POST' }));
+  drawTaste();
+};
+function drawRestBtn(it) { $('restBtn').setAttribute('aria-pressed', !!(it && engine.state().rest[it.id])); }
+
+// learn from skips: a Pulse song skipped in its first 30 seconds counts a little against its artist
+let lastSeen = null;
+function watchSkips(it) {
+  const prev = lastSeen;
+  lastSeen = it ? { id: it.id, name: it.name, artist: it.artists?.[0]?.name || '', pos: state.progress_ms || 0 } : null;
+  if (!prev || !it || prev.id === it.id || prev.pos > 30000) return;
+  const s = engine.state().sessions;
+  const inSession = Object.values(s).some(x => x.tracks.some(t => t.id === prev.id && t.isNew));
+  if (inSession) engine.feedback(prev, 'skip');
+}
+function seen(it) { if (lastSeen && it && lastSeen.id === it.id) lastSeen.pos = state.progress_ms || 0; }
+
 // setup + auth buttons
 $('redir').textContent = REDIRECT;
 $('copyRedir').onclick = async () => { try { await navigator.clipboard.writeText(REDIRECT); $('copyRedir').textContent = 'Copied'; } catch { $('copyRedir').textContent = 'Select and copy'; } };
@@ -293,5 +493,7 @@ $('logout').onclick = signOut;
   setInterval(poll, 4000);
   setInterval(() => { if (!document.hidden) tick(); }, 500);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) poll(); });
+  engine.syncHistory();
+  setInterval(() => { if (!document.hidden) engine.syncHistory(); }, 10 * 6e4);
 })();
 }
