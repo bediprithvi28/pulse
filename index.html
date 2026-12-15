@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Pulse</title>
+<meta name="theme-color" content="#0b0b0c">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Pulse">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" href="icon-192.png">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Syne:wght@700;800&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="bg" aria-hidden="true"></div>
+
+<!-- first run: paste client id -->
+<section id="setup" class="screen" hidden>
+  <h1>Pulse</h1>
+  <p class="lead">Your Spotify remote and song finder. One-time setup:</p>
+  <ol class="steps">
+    <li>Open <a href="https://developer.spotify.com/dashboard" target="_blank" rel="noopener">developer.spotify.com/dashboard</a> and log in with your Spotify account.</li>
+    <li>Tap <b>Create app</b>. Name: Pulse. Description: personal remote.</li>
+    <li>Redirect URI: copy this exactly:<br><code id="redir"></code> <button class="mini" id="copyRedir">Copy</button></li>
+    <li>Tick <b>Web API</b>, accept the terms, save.</li>
+    <li>Open the app's settings, copy the <b>Client ID</b>, paste it here:</li>
+  </ol>
+  <input id="cid" placeholder="Client ID" autocomplete="off" autocapitalize="off" spellcheck="false">
+  <button class="primary" id="saveCid">Save and connect Spotify</button>
+  <p class="err" id="setupErr"></p>
+</section>
+
+<!-- signed out -->
+<section id="login" class="screen" hidden>
+  <h1>Pulse</h1>
+  <p class="lead">Connect your Spotify to start.</p>
+  <button class="primary" id="loginBtn">Connect Spotify</button>
+  <button class="ghost" id="resetCid">Change Client ID</button>
+  <p class="err" id="loginErr"></p>
+</section>
+
+<!-- main -->
+<main id="app" hidden>
+  <header class="top">
+    <span class="brand">Pulse</span>
+    <button class="iconbtn" id="devBtn" aria-label="Choose device"><svg viewBox="0 0 24 24"><rect x="6" y="2" width="12" height="20" rx="2.5"/><circle cx="12" cy="17.5" r="1.3"/></svg><span id="devName">No device</span></button>
+  </header>
+
+  <section class="now" id="now">
+    <div class="art"><img id="cover" alt=""><div id="noart">Nothing playing</div></div>
+    <div class="meta">
+      <h2 id="title">Open Spotify and play something</h2>
+      <p id="artist">Pulse controls the Spotify app on your phone.</p>
+    </div>
+    <div class="bar"><i id="prog"></i></div>
+    <div class="times"><span id="tcur">0:00</span><span id="tdur">0:00</span></div>
+    <div class="controls">
+      <button class="ctl" id="prev" aria-label="Previous"><svg viewBox="0 0 24 24"><path d="M6 5h2v14H6zM20 5v14L9 12z"/></svg></button>
+      <button class="ctl play" id="play" aria-label="Play or pause"><svg id="icoPlay" viewBox="0 0 24 24"><path d="M7 4v16l13-8z"/></svg><svg id="icoPause" viewBox="0 0 24 24" hidden><path d="M6 4h4v16H6zM14 4h4v16h-4z"/></svg></button>
+      <button class="ctl" id="next" aria-label="Next"><svg viewBox="0 0 24 24"><path d="M16 5h2v14h-2zM4 5v14l11-7z"/></svg></button>
+    </div>
+    <p class="msg" id="msg" role="status"></p>
+  </section>
+
+  <section class="card">
+    <h3>Add to queue</h3>
+    <form id="searchForm" class="search">
+      <input id="q" type="search" placeholder="Song or artist" autocomplete="off">
+      <button class="mini" type="submit">Search</button>
+    </form>
+    <ul id="results" class="list"></ul>
+  </section>
+
+  <section class="card soon">
+    <h3>Coming next</h3>
+    <div class="modes">
+      <span>Gym</span><span>Walk</span><span>Focus</span><span>Aux</span>
+    </div>
+    <p>Fresh songs in your lanes, picked by tempo and energy, with overplayed tracks rested.</p>
+  </section>
+
+  <footer class="foot">
+    <button class="ghost" id="logout">Sign out</button>
+    <span>Built for one listener.</span>
+  </footer>
+</main>
+
+<!-- device sheet -->
+<div id="sheet" class="sheet" hidden>
+  <div class="sheetin">
+    <h3>Play on</h3>
+    <ul id="devices" class="list"></ul>
+    <p class="hint">Don't see your iPhone? Open the Spotify app and play any song for a second, then refresh.</p>
+    <div class="row"><button class="mini" id="devRefresh">Refresh</button><button class="mini" id="devClose">Close</button></div>
+  </div>
+</div>
+
+<script src="app.js"></script>
+</body>
+</html>
