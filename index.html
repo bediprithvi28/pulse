@@ -14,7 +14,7 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Syne:wght@600;700;800&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=8">
+<link rel="stylesheet" href="style.css?v=9">
 </head>
 <body>
 <div class="aura" aria-hidden="true"><i class="g1"></i><i class="g2"></i><i class="grid"></i></div>
@@ -109,6 +109,7 @@
       <button class="mode glass" role="radio" data-mode="walk" style="--m:#5ef2d0"><b>Walk</b><span>Chill with a pulse, steady tempo</span></button>
       <button class="mode glass" role="radio" data-mode="focus" style="--m:#8aa7ff"><b>Focus</b><span>Smooth, fewer vocals, nothing jarring</span></button>
       <button class="mode glass" role="radio" data-mode="aux" style="--m:#ffd23f"><b>Aux</b><span>House, tech house, techno for the whole room</span></button>
+      <button class="mode glass wide" role="radio" data-mode="swipe" style="--m:#c77dff"><b>Swipe</b><span>Hear the best 30 seconds of new songs. Right to save, left to pass.</span></button>
     </div>
 
     <div class="lanesbox">
@@ -157,6 +158,35 @@
   </nav>
 </main>
 
+<!-- swipe -->
+<div id="swipe" class="swipe" hidden>
+  <div class="swtop">
+    <button class="ctl sm" id="swClose" aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+    <span id="swCount"></span>
+  </div>
+  <div class="deck" id="deck">
+    <div class="card" id="card">
+      <img id="swImg" alt="">
+      <div class="stamp yes">SAVE</div><div class="stamp no">PASS</div>
+      <div class="cinfo"><small id="swSrc"></small><h2 id="swTitle"></h2><p id="swArtist"></p></div>
+      <div class="pbar"><i id="swProg"></i></div>
+    </div>
+    <div class="swend" id="swEnd" hidden>
+      <h2 id="swEndT"></h2><p id="swEndP"></p>
+      <button class="primary" id="swPlay">Play my picks</button>
+      <button class="chip" id="swSave">Save picks as playlist</button>
+      <button class="ghost" id="swMore">Swipe more</button>
+    </div>
+    <button class="primary" id="swStart" hidden>Tap to start with sound</button>
+  </div>
+  <div class="swbtns">
+    <button class="swb no" id="swNo" aria-label="Pass"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+    <button class="swb mid" id="swReplay" aria-label="Replay preview"><svg viewBox="0 0 24 24"><path d="M4 12a8 8 0 1 0 2.3-5.6M4 4v5h5"/></svg></button>
+    <button class="swb yes" id="swYes" aria-label="Save to Liked Songs"><svg viewBox="0 0 24 24"><path d="M12 20.5s-7.5-4.4-9.3-9.2C1.4 7.7 3.6 4.5 7 4.5c2 0 3.4 1.1 5 3 1.6-1.9 3-3 5-3 3.4 0 5.6 3.2 4.3 6.8-1.8 4.8-9.3 9.2-9.3 9.2z"/></svg></button>
+  </div>
+  <p class="hint swhint">Right: you like it, it goes to Liked Songs and you get more like it. Left: not for you, it never comes back.</p>
+</div>
+
 <!-- device sheet -->
 <div id="sheet" class="sheet" hidden>
   <div class="sheetin glass">
@@ -168,7 +198,7 @@
   </div>
 </div>
 
-<script src="engine.js?v=8"></script>
-<script src="app.js?v=8"></script>
+<script src="engine.js?v=9"></script>
+<script src="app.js?v=9"></script>
 </body>
 </html>

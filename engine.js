@@ -11,6 +11,7 @@ const MODES = {
   gym:   { name: 'Gym',   energy: [.65, 1, .85], dance: [.4, 1, .7],  speech: [0, 1, .2],  tempo: [120, 175], order: 'rise',   newShare: .75 },
   walk:  { name: 'Walk',  energy: [.35, .8, .58], dance: [.5, 1, .68], speech: [0, .6, .12], tempo: [95, 130],  order: 'steady', newShare: .7 },
   focus: { name: 'Focus', energy: [.2, .65, .42], dance: [.3, .9, .6], speech: [0, .2, .06], tempo: [80, 130],  order: 'steady', newShare: .65 },
+  swipe: { name: 'Swipe', energy: [.3, 1, .7], dance: [0, 1, .6], speech: [0, 1, .15], tempo: [70, 180], order: 'steady', newShare: 1 },
   like:  { name: 'Like this', energy: [.3, 1, .7], dance: [0, 1, .6], speech: [0, 1, .1], tempo: [70, 180], order: 'steady', newShare: .85 },
   aux:   { name: 'Aux',   energy: [.6, 1, .8],  dance: [.62, 1, .8],  speech: [0, .5, .12], tempo: [100, 160], order: 'build',  newShare: .6 }
 };
@@ -115,7 +116,7 @@ function createEngine({ spotify, deezer, recco, store, now = () => Date.now(), l
   }
   function feedback(t, kind) { // kind: love | less | never | skip
     const s = S(), a = nameKey(t.artist);
-    const d = { love: .25, less: -.25, skip: -.08, never: -1 }[kind] || 0;
+    const d = { love: .25, less: -.25, pass: -.12, skip: -.08, never: -1 }[kind] || 0;
     s.artistBias[a] = clamp((s.artistBias[a] || 0) + d, -1, 1);
     if (kind === 'never') s.never.tracks[t.id] = { name: t.name, artist: t.artist };
     save(s);
@@ -179,16 +180,16 @@ function createEngine({ spotify, deezer, recco, store, now = () => Date.now(), l
     catch (e) { log('dz related failed', e); return []; }
   }
   async function dzRadio(id) {
-    const k = 'dzq.' + id; const c = cache.get(k, 3 * DAY); if (c !== undefined) return c;
+    const k = 'dzq2.' + id; const c = cache.get(k, 3 * DAY); if (c !== undefined) return c;
     try { const r = await deezer(`artist/${id}/radio?limit=40`); const v = (r?.data || []).map(dzTrack); cache.set(k, v); return v; }
     catch (e) { log('dz radio failed', e); return []; }
   }
   async function dzTop(id) {
-    const k = 'dzt.' + id; const c = cache.get(k, 7 * DAY); if (c !== undefined) return c;
+    const k = 'dzt2.' + id; const c = cache.get(k, 7 * DAY); if (c !== undefined) return c;
     try { const r = await deezer(`artist/${id}/top?limit=8`); const v = (r?.data || []).map(dzTrack); cache.set(k, v); return v; }
     catch (e) { log('dz top failed', e); return []; }
   }
-  const dzTrack = t => ({ title: t.title_short || t.title, artist: t.artist?.name || '', rank: t.rank || 0, explicit: !!t.explicit_lyrics });
+  const dzTrack = t => ({ title: t.title_short || t.title, artist: t.artist?.name || '', rank: t.rank || 0, explicit: !!t.explicit_lyrics, dzid: t.id, cover: t.album?.cover_xl || t.album?.cover_big || '' });
 
   // ----- lanes: group your artists by how Deezer links them -----
   async function lanes(force) {
@@ -254,6 +255,13 @@ function createEngine({ spotify, deezer, recco, store, now = () => Date.now(), l
     } catch (e) { log('match failed', e); return null; } // don't cache failures
     cache.set(k, m); return m;
   }
+
+  // ----- swipe: fresh 30s previews from Deezer (preview links expire, so fetch them when needed) -----
+  async function preview(dzid) {
+    if (!dzid) return null;
+    try { const t = await deezer('track/' + dzid); return t?.preview || null; } catch (e) { return null; }
+  }
+  function markSeen(id) { const s = S(); (s.seen ||= {})[id] = now(); for (const [k, v] of Object.entries(s.seen)) if (now() - v > 120 * DAY) delete s.seen[k]; save(s); }
 
   // ----- new drops: fresh releases from your artists and the ones next to them -----
   async function drops(force) {
@@ -378,7 +386,7 @@ function createEngine({ spotify, deezer, recco, store, now = () => Date.now(), l
     const matched = [];
     for (const part of chunk(list, 6)) {
       const r = await Promise.all(part.map(async c => ({ c, m: await matchOnSpotify(c) })));
-      for (const { c, m } of r) if (m && !known.has(m.id) && !blockedT[m.id] && !s.rest[m.id] && !isBolly(m.name, m.artists) && !m.artists.some(a => blockedA[nameKey(a)])) matched.push({ ...m, src: c.src, w: c.w, rank: c.rank });
+      for (const { c, m } of r) if (m && !known.has(m.id) && !s.seen?.[m.id] && !blockedT[m.id] && !s.rest[m.id] && !isBolly(m.name, m.artists) && !m.artists.some(a => blockedA[nameKey(a)])) matched.push({ ...m, src: c.src, w: c.w, rank: c.rank, dzid: c.dzid, cover: c.cover });
       if (matched.length >= 55) break;
     }
 
@@ -437,14 +445,14 @@ function createEngine({ spotify, deezer, recco, store, now = () => Date.now(), l
     for (let i = 1; i < more.length; i++) if (nameKey(more[i].artist) === nameKey(more[i - 1].artist)) {
       const j = more.findIndex((x, k) => k > i && nameKey(x.artist) !== nameKey(more[i].artist)); if (j > 0) [more[i], more[j]] = [more[j], more[i]];
     }
-    const slim = x => ({ id: x.id, uri: x.uri, name: x.name, artist: x.artist, img: x.img, src: x.src, isNew: x.isNew,
+    const slim = x => ({ id: x.id, uri: x.uri, name: x.name, artist: x.artist, img: x.img, big: x.big || x.cover || x.img, dzid: x.dzid, src: x.src, isNew: x.isNew,
       bpm: x.f?.tempo ? Math.round(x.f.tempo) : null, energy: x.f?.energy != null ? Math.round(x.f.energy * 100) : null });
     const session = { mode, laneId: laneId || 'mix', lane: pick ? pick.name : 'Mix', at: now(), tracks: out.map(slim), more: more.slice(0, 45).map(slim) };
     const st = S(); st.sessions[mode] = session; save(st);
     return session;
   }
 
-  return { MODES, STYLES, build, drops, findAlbum, lanes, taste, syncHistory, logPlay, rest, feedback, blockArtist, unblockTrack, state: S, features };
+  return { MODES, STYLES, build, drops, findAlbum, preview, markSeen, lanes, taste, syncHistory, logPlay, rest, feedback, blockArtist, unblockTrack, state: S, features };
 }
 
 root.PulseEngine = { createEngine, MODES, STYLES, _test: { norm, nameKey, fit, tempoFit, isBolly } };

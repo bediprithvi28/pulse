@@ -328,6 +328,7 @@ const EQ = {
   gym: '<b>EQ for the gym:</b> Hip-Hop or Bass Booster.',
   walk: '<b>EQ for walks:</b> Lounge, or Flat with headphones.',
   focus: '<b>EQ for focus:</b> Treble Reducer, softer on the ears.',
+  swipe: '', like: '',
   aux: '<b>EQ on a car or speaker:</b> Loudness, or Small Speakers on a Bluetooth speaker.'
 };
 const EQ_HOW = ' In Spotify: your profile picture, Settings and privacy, Playback, Equalizer.';
@@ -335,7 +336,7 @@ let mode = store.get('mode') || 'gym', laneSel = store.get('lane') || {}, lanesD
 const modeBtns = [...document.querySelectorAll('#modes .mode')];
 function drawModes() {
   modeBtns.forEach(b => b.setAttribute('aria-checked', b.dataset.mode === mode));
-  $('build').textContent = (engine.state().sessions[mode] ? 'New ' : 'Build ') + engine.MODES[mode].name + ' session';
+  $('build').textContent = mode === 'swipe' ? 'Start swiping' : (engine.state().sessions[mode] ? 'New ' : 'Build ') + engine.MODES[mode].name + ' session';
   drawLanes(); drawSession();
 }
 $('modes').onclick = e => { const b = e.target.closest('[data-mode]'); if (!b || building) return; mode = b.dataset.mode; store.set('mode', mode); drawModes(); };
@@ -344,14 +345,16 @@ const initials = n => esc(String(n).replace(/[^\p{L}\p{N} ]/gu, '').trim().slice
 // Gym and Aux pick by feel; Walk and Focus use the lanes learned from your history
 const STYLE_SETS = {
   gym: { title: 'Feel', note: 'what you feel like today', list: ['rage', 'rap', 'spanish', 'techhouse'], mix: 'Your mix', def: 'style:rage' },
-  aux: { title: 'Style', note: 'what the room wants', list: ['techhouse', 'house', 'techno', 'melodic', 'dance'], def: 'style:techhouse' }
+  aux: { title: 'Style', note: 'what the room wants', list: ['techhouse', 'house', 'techno', 'melodic', 'dance'], def: 'style:techhouse' },
+  swipe: { title: 'Find from', note: 'where the new songs come from', list: ['rage', 'rap', 'spanish', 'techhouse', 'house', 'techno', 'melodic'], mix: 'Your mix', def: 'mix', mixFirst: true }
 };
 function drawStyles() {
   const ST = engine.STYLES, set = STYLE_SETS[mode];
   let cur = laneSel[mode]; if (!(cur === 'mix' && set.mix) && !set.list.some(k => cur === 'style:' + k)) cur = set.def;
   $('lanesTitle').textContent = set.title; $('lanesNote').textContent = set.note;
-  $('lanes').innerHTML = set.list.map(k => `<button class="lane txt" role="radio" data-lane="style:${k}" aria-checked="${cur === 'style:' + k}">${esc(ST[k].name)}</button>`).join('') +
-    (set.mix ? `<button class="lane txt" role="radio" data-lane="mix" aria-checked="${cur === 'mix'}">${esc(set.mix)}</button>` : '');
+  const mixChip = set.mix ? `<button class="lane txt" role="radio" data-lane="mix" aria-checked="${cur === 'mix'}">${esc(set.mix)}</button>` : '';
+  $('lanes').innerHTML = (set.mixFirst ? mixChip : '') + set.list.map(k => `<button class="lane txt" role="radio" data-lane="style:${k}" aria-checked="${cur === 'style:' + k}">${esc(ST[k].name)}</button>`).join('') +
+    (set.mixFirst ? '' : mixChip);
 }
 function drawLanes() {
   if (STYLE_SETS[mode]) return drawStyles();
@@ -383,16 +386,17 @@ $('build').onclick = async () => {
     const lane = $('lanes').querySelector('[aria-checked=true]')?.dataset.lane || laneSel[mode] || 'mix';
     const s = await engine.build({ mode, laneId: lane, onStep: mark });
     if (!s.tracks.length) throw new Error('Couldn\'t find songs for this one. Try Mix of all.');
-    drawSession(); if (!lanesData) loadLanes();
-    $('session').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    if (!lanesData) loadLanes();
+    if (mode === 'swipe') openSwipe(s);
+    else { drawSession(); $('session').scrollIntoView({ behavior: 'smooth', block: 'start' }); }
   } catch (e) { $('buildErr').textContent = e.message; }
-  finally { building = false; $('build').disabled = false; st.hidden = true; $('build').textContent = 'New ' + engine.MODES[mode].name + ' session'; }
+  finally { building = false; $('build').disabled = false; st.hidden = true; drawModes(); }
 };
 
 const ago = t => { const m = Math.round((Date.now() - t) / 6e4); return m < 1 ? 'just now' : m < 60 ? m + ' min ago' : m < 1440 ? Math.round(m / 60) + ' h ago' : Math.round(m / 1440) + ' d ago'; };
 function curSession() { return engine.state().sessions[mode]; }
 function drawSession() {
-  const s = curSession();
+  const s = mode === 'swipe' ? null : curSession();
   $('session').hidden = !s; if (!s) return;
   const nNew = s.tracks.filter(t => t.isNew).length;
   $('sTitle').textContent = engine.MODES[mode].name + ' · ' + s.lane;
@@ -462,6 +466,91 @@ $('sTracks').onclick = e => {
   if (idx < 0) return;
   act(async () => { await playUris(list.map(x => x.uri), idx); goLive(s, list); });
 };
+
+// ---------- swipe ----------
+const audio = new Audio(); audio.preload = 'auto';
+let deck = [], di = 0, picks = [], unlocked = false, swLane = 'mix';
+const pvP = {}, pvUrl = {};
+function prefetch(i) {
+  for (const t of deck.slice(i, i + 3)) if (t && !pvP[t.id]) pvP[t.id] = engine.preview(t.dzid).then(u => (pvUrl[t.id] = u || '', u));
+}
+function openSwipe(s) {
+  swLane = s.laneId || 'mix';
+  deck = [...s.tracks, ...(s.more || [])]; di = 0; picks = [];
+  $('swipe').hidden = false; $('swEnd').hidden = true; $('card').hidden = false;
+  if (state?.is_playing) api('/me/player/pause', { method: 'PUT' }).then(() => setTimeout(poll, 400)).catch(() => {});
+  prefetch(0);
+  if (!unlocked) { $('swStart').hidden = false; $('swStart').disabled = true; pvP[deck[0]?.id]?.finally(() => $('swStart').disabled = false); }
+  showCard();
+}
+function showCard() {
+  const c = $('card'); c.style.transition = 'none'; c.style.transform = ''; c.querySelectorAll('.stamp').forEach(x => x.style.opacity = 0);
+  $('swProg').style.width = '0';
+  $('swCount').textContent = `${picks.length} saved · ${Math.min(di + 1, deck.length)} of ${deck.length}`;
+  if (di >= deck.length) return endSwipe();
+  const t = deck[di];
+  $('swImg').src = t.big || t.img || ''; $('swTitle').textContent = t.name; $('swArtist').textContent = t.artist;
+  $('swSrc').textContent = [t.src, t.bpm && t.bpm + ' bpm'].filter(Boolean).join(' · ');
+  prefetch(di);
+  audio.pause();
+  const go = u => { if (deck[di] !== t) return; if (!u) { $('swSrc').textContent = 'No preview for this one, swipe on feel'; return; } if (audio.src !== u) audio.src = u; if (unlocked && audio.paused) audio.play().catch(() => {}); };
+  if (pvUrl[t.id] !== undefined) go(pvUrl[t.id]); else pvP[t.id].then(go);
+}
+audio.ontimeupdate = () => { $('swProg').style.width = (audio.duration ? audio.currentTime / audio.duration * 100 : 0) + '%'; };
+$('swStart').onclick = () => { unlocked = true; $('swStart').hidden = true; const u = pvUrl[deck[di]?.id]; if (u) { audio.src = u; audio.play().catch(() => {}); } };
+function decide(yes) {
+  const t = deck[di]; if (!t) return;
+  if (!unlocked) { unlocked = true; $('swStart').hidden = true; }
+  engine.markSeen(t.id);
+  if (yes) {
+    picks.push(t); engine.feedback(t, 'love');
+    if (hasScope('user-library-modify')) api('/me/library?' + new URLSearchParams({ uris: t.uri }), { method: 'PUT' }).catch(() => {});
+  } else engine.feedback(t, 'pass');
+  // start the next preview right inside the tap/swipe, so iPhone allows the sound
+  const nx = deck[di + 1]; if (nx && pvUrl[nx.id]) { audio.src = pvUrl[nx.id]; audio.play().catch(() => {}); } else audio.pause();
+  const c = $('card'); c.style.transition = 'transform .25s ease-in'; c.style.transform = `translateX(${yes ? 140 : -140}%) rotate(${yes ? 18 : -18}deg)`;
+  setTimeout(() => { di++; showCard(); }, 230);
+}
+function endSwipe() {
+  audio.pause(); $('card').hidden = true; $('swEnd').hidden = false; $('swStart').hidden = true;
+  $('swEndT').textContent = picks.length ? `You saved ${picks.length} song${picks.length > 1 ? 's' : ''}` : 'Nothing saved this round';
+  $('swEndP').textContent = picks.length ? 'They\'re in your Liked Songs. Pulse will lean toward these artists from now on.' : 'Pulse will steer away from those. Try another source.';
+  $('swPlay').hidden = $('swSave').hidden = !picks.length; $('swSave').disabled = false; $('swSave').textContent = 'Save picks as playlist';
+}
+// drag
+{
+  const c = $('card'); let x0 = null, dx = 0;
+  c.addEventListener('pointerdown', e => { x0 = e.clientX; dx = 0; c.setPointerCapture(e.pointerId); c.style.transition = 'none'; });
+  c.addEventListener('pointermove', e => {
+    if (x0 === null) return; dx = e.clientX - x0;
+    c.style.transform = `translateX(${dx}px) rotate(${dx / 18}deg)`;
+    c.querySelector('.stamp.yes').style.opacity = Math.max(0, Math.min(1, dx / 90));
+    c.querySelector('.stamp.no').style.opacity = Math.max(0, Math.min(1, -dx / 90));
+  });
+  const up = () => { if (x0 === null) return; x0 = null; if (Math.abs(dx) > 90) decide(dx > 0); else { c.style.transition = 'transform .2s'; c.style.transform = ''; c.querySelectorAll('.stamp').forEach(x => x.style.opacity = 0); } };
+  c.addEventListener('pointerup', up); c.addEventListener('pointercancel', up);
+}
+$('swYes').onclick = () => decide(true);
+$('swNo').onclick = () => decide(false);
+$('swReplay').onclick = () => { if (!audio.src) return; unlocked = true; $('swStart').hidden = true; audio.currentTime = 0; audio.play().catch(() => {}); };
+$('swClose').onclick = () => { audio.pause(); $('swipe').hidden = true; };
+$('swPlay').onclick = () => act(async () => { await playUris(picks.map(t => t.uri)); audio.pause(); $('swipe').hidden = true; toast('Playing your picks'); });
+$('swSave').onclick = () => act(async () => {
+  const b = $('swSave'); b.disabled = true; b.textContent = 'Saving…';
+  try {
+    const d = new Date().toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+    const pl = await api('/me/playlists', { method: 'POST', body: JSON.stringify({ name: `Pulse · Swipe picks · ${d}`, public: false, description: 'Songs you swiped right on in Pulse.' }) });
+    await api(`/playlists/${pl.id}/items`, { method: 'POST', body: JSON.stringify({ uris: picks.map(t => t.uri) }) });
+    b.textContent = 'Saved'; toast('Saved to your Spotify playlists');
+  } catch (e) { b.disabled = false; b.textContent = 'Save picks as playlist'; throw e; }
+});
+$('swMore').onclick = async () => {
+  const b = $('swMore'); b.disabled = true; b.textContent = 'Finding more…';
+  try { openSwipe(await engine.build({ mode: 'swipe', laneId: swLane })); }
+  catch (e) { toast(e.message); }
+  finally { b.disabled = false; b.textContent = 'Swipe more'; }
+};
+document.addEventListener('keydown', e => { if ($('swipe').hidden) return; if (e.key === 'ArrowRight') decide(true); if (e.key === 'ArrowLeft') decide(false); if (e.key === 'Escape') $('swClose').click(); });
 
 // ---------- new drops ----------
 let dropsList = [], dropsAt = 0;
