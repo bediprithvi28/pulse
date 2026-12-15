@@ -654,7 +654,12 @@ $('logout').onclick = signOut;
 
 // ---------- boot ----------
 (async () => {
-  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(r => r.update()).catch(() => {});
+    // when a new version takes over, reload once so you see it straight away
+    let reloaded = false;
+    navigator.serviceWorker.addEventListener('controllerchange', () => { if (!reloaded && navigator.serviceWorker.controller) { reloaded = true; location.reload(); } });
+  }
   await handleCallback();
   if (!store.get('cid')) return show('setup');
   if (!store.get('tok')) return show('login');
