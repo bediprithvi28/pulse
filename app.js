@@ -91,7 +91,7 @@ function show(which) {
   for (const id of ['setup', 'login', 'app']) $(id).hidden = id !== which;
 }
 let msgTimer;
-function say(t) { $('msg').textContent = t || ''; clearTimeout(msgTimer); if (t) msgTimer = setTimeout(() => $('msg').textContent = '', 5000); }
+function say(t) { if (t && $('v-now').hidden) toast(t); $('msg').textContent = t || ''; clearTimeout(msgTimer); if (t) msgTimer = setTimeout(() => $('msg').textContent = '', 5000); }
 const fmt = ms => { const s = Math.floor((ms || 0) / 1000); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const hasScope = s => (store.get('tok')?.scope || '').split(' ').includes(s);
@@ -236,6 +236,7 @@ $('qRefresh').onclick = loadQueue;
 // tap a song in Up next: skip ahead to it, keeping the rest of your queue
 $('queue').onclick = e => {
   const li = e.target.closest('li[data-skip]'); if (!li) return;
+  toast('Skipping to ' + li.dataset.name + '…');
   act(async () => { for (let k = 0; k < +li.dataset.skip; k++) await api('/me/player/next', { method: 'POST' }); toast('Playing ' + li.dataset.name); });
 };
 
@@ -323,7 +324,7 @@ async function playUris(uris, offset = 0, positionMs = 0) {
     if (!/No active device/.test(e.message)) throw e;
     const d = (await api('/me/player/devices'))?.devices || [];
     const dev = d.find(x => x.type === 'Smartphone') || d[0];
-    if (!dev) throw new Error('Open the Spotify app for a second so Pulse can find your phone, then tap Play again.');
+    if (!dev) throw new Error('Open the Spotify app for a second so Pulse can find your phone, then tap again.');
     await api('/me/player/play?device_id=' + encodeURIComponent(dev.id), { method: 'PUT', body });
   }
   setTimeout(poll, 700);
@@ -470,6 +471,7 @@ $('sTracks').onclick = e => {
   }
   const list = fullList(s), idx = list.findIndex(x => x.id === t.id);
   if (idx < 0) return;
+  li.classList.add('tapped'); setTimeout(() => li.classList.remove('tapped'), 600); toast('Starting ' + t.name + '…');
   act(async () => { await playUris(list.map(x => x.uri), idx); goLive(s, list); });
 };
 
