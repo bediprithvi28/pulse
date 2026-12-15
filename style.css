@@ -116,6 +116,11 @@ input[type=range]::-moz-range-thumb{width:14px;height:14px;border:0;border-radiu
   -webkit-backdrop-filter:blur(20px);backdrop-filter:blur(20px);
   box-shadow:0 0 0 6px rgba(255,255,255,.03),0 12px 40px color-mix(in srgb,var(--a1) 55%,transparent),inset 0 1px 0 rgba(255,255,255,.4)}
 .ctl.play svg{width:30px;height:30px}
+.likethis{display:flex;align-items:center;justify-content:center;gap:8px;min-height:46px;border-radius:999px;margin-top:-4px;
+  background:var(--glass2);border:1px solid color-mix(in srgb,var(--a1) 45%,var(--edge));font-size:14px;box-shadow:0 0 22px -8px var(--a1)}
+.likethis svg{width:16px;height:16px;fill:var(--a1);filter:drop-shadow(0 0 4px var(--a1))}
+.likethis:disabled{opacity:.7}
+.likethis:active{transform:scale(.97)}
 .msg{color:#ff8a8a;text-align:center;min-height:1.3em;margin:-6px 0 0;font-weight:600;font-size:13px}
 
 .upnext{padding:14px 16px}

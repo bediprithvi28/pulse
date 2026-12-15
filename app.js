@@ -310,8 +310,8 @@ function toast(t) {
 }
 
 // play a list of songs, waking a device if none is active
-async function playUris(uris, offset = 0) {
-  const body = JSON.stringify({ uris, offset: { position: offset } });
+async function playUris(uris, offset = 0, positionMs = 0) {
+  const body = JSON.stringify({ uris, offset: { position: offset }, ...(positionMs ? { position_ms: positionMs } : {}) });
   try { await api('/me/player/play', { method: 'PUT', body }); }
   catch (e) {
     if (!/No active device/.test(e.message)) throw e;
@@ -510,6 +510,22 @@ $('neverList').onclick = e => {
   drawTaste(); drawSession();
 };
 $('relearn').onclick = async () => { $('relearn').disabled = true; try { await engine.taste(true); await loadLanes(true); toast('Taste updated from your latest listening'); } catch (e) { toast(e.message); } finally { $('relearn').disabled = false; } };
+
+// more like the song playing now: build around it and play non-stop
+$('likeThis').onclick = async () => {
+  const it = state?.item, b = $('likeThis'); if (!it || b.disabled) { if (!it) say('Play a song first.'); return; }
+  b.disabled = true; const txt = $('likeThisTxt');
+  try {
+    const s = await engine.build({ mode: 'like', song: { id: it.id, name: it.name, artists: it.artists.map(a => a.name) }, onStep: x => txt.textContent = x + '…' });
+    const list = fullList(s); if (!list.length) throw new Error('Couldn\'t find songs like this one yet.');
+    // keep the current song going; the new ones follow it
+    const pos = (state.progress_ms || 0) + (state.is_playing ? Date.now() - stamp : 0);
+    const all = [{ id: it.id, uri: it.uri }, ...list.filter(t => t.id !== it.id)];
+    await playUris(all.map(t => t.uri), 0, pos); goLive(s, all);
+    toast(list.length + ' songs like ' + it.name + ' are up next, non-stop');
+  } catch (e) { say(e.message); }
+  finally { b.disabled = false; txt.textContent = 'More like this song'; }
+};
 
 // rest the song that's playing now, and skip it
 $('restBtn').onclick = () => {

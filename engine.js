@@ -11,6 +11,7 @@ const MODES = {
   gym:   { name: 'Gym',   energy: [.65, 1, .85], dance: [.4, 1, .7],  speech: [0, 1, .2],  tempo: [120, 175], order: 'rise',   newShare: .75 },
   walk:  { name: 'Walk',  energy: [.35, .8, .58], dance: [.5, 1, .68], speech: [0, .6, .12], tempo: [95, 130],  order: 'steady', newShare: .7 },
   focus: { name: 'Focus', energy: [.2, .65, .42], dance: [.3, .9, .6], speech: [0, .2, .06], tempo: [80, 130],  order: 'steady', newShare: .65 },
+  like:  { name: 'Like this', energy: [.3, 1, .7], dance: [0, 1, .6], speech: [0, 1, .1], tempo: [70, 180], order: 'steady', newShare: .85 },
   aux:   { name: 'Aux',   energy: [.6, 1, .8],  dance: [.62, 1, .8],  speech: [0, .5, .12], tempo: [100, 160], order: 'build',  newShare: .6 }
 };
 // Aux is a dance thing: pick a style. Seeds are your own artists in that style first, then these.
@@ -287,17 +288,38 @@ function createEngine({ spotify, deezer, recco, store, now = () => Date.now(), l
   }
 
   // ----- build a session -----
-  async function build({ mode, laneId, size = 25, onStep = () => {}, rnd = Math.random }) {
+  async function build({ mode, laneId, size = 25, onStep = () => {}, rnd = Math.random, song }) {
+    // "more like this song": seeds are the song's artists plus their circle; targets come from the song itself
+    if (song || String(laneId || '').startsWith('song:')) {
+      song ||= S().songSeeds?.[laneId.slice(5)];
+      if (!song) throw new Error('Play the song again, then tap More like this.');
+      const st0 = S(); (st0.songSeeds ||= {})[song.id] = song; save(st0);
+      const f = (await features([song.id]))[song.id];
+      const dzs = (await Promise.all(song.artists.slice(0, 2).map(n => dzArtist(n)))).filter(Boolean);
+      if (!dzs.length) throw new Error('Couldn\'t find ' + song.artists[0] + ' on Deezer, so no matches yet.');
+      const rel = (await dzRelated(dzs[0].id)).slice(0, 5);
+      const arts = [...dzs.map(d => ({ name: d.name, key: nameKey(d.name), dz: d, w: 1 })), ...rel.map(r => ({ name: r.name, key: nameKey(r.name), dz: r, w: 0 }))];
+      if (rel.length < 2) { // tiny artist Deezer can't link: borrow the lane they sit in on your side
+        const { all } = await lanes();
+        const home = all.find(l => l.artists.some(a => dzs.some(d => a.key === nameKey(d.name))));
+        for (const a of home?.artists || []) if (a.dz && !arts.some(x => x.key === a.key)) arts.push({ ...a, w: 0 });
+      }
+      const M2 = { ...MODES.like, ...(f ? { energy: [Math.max(0, f.energy - .2), Math.min(1, f.energy + .2), f.energy], tempo: f.tempo ? [f.tempo - 12, f.tempo + 12] : MODES.like.tempo } : {}) };
+      return buildCore({ mode: 'like', laneId: 'song:' + song.id, size, onStep, rnd, M: M2, pick: { id: 'song:' + song.id, name: song.name, artists: arts, vec: f ? vec(f) : null, style: true, song: true } });
+    }
+    return buildCore({ mode, laneId, size, onStep, rnd });
+  }
+  async function buildCore({ mode, laneId, size, onStep, rnd, M: forcedM, pick: forcedPick }) {
     const style = String(laneId || '').startsWith('style:') ? STYLES[laneId.slice(6)] : null;
-    const M = style ? { ...MODES[mode], tempo: style.tempo, energy: style.energy, ...(style.dance ? { speech: [0, .3, .06] } : {}) } : MODES[mode];
+    const M = forcedM ? forcedM : style ? { ...MODES[mode], tempo: style.tempo, energy: style.energy, ...(style.dance ? { speech: [0, .3, .06] } : {}) } : MODES[mode];
     if (!M) throw new Error('Unknown mode');
     onStep('Reading your listening history');
     const s = await syncHistory();
     const t = await taste();
     onStep('Finding your lanes');
     const { lanes: LS, all } = await lanes();
-    let pick = laneId === 'mix' || !laneId ? null : (all.find(l => l.id === laneId) || LS[0]);
-    if (style) {
+    let pick = forcedPick || (laneId === 'mix' || !laneId ? null : (all.find(l => l.id === laneId) || LS[0]));
+    if (style && !forcedPick) {
       onStep('Finding fresh songs in your lane');
       const yours = all.flatMap(l => l.artists);
       const seedKeys = new Set(style.seeds.map(nameKey));
@@ -310,7 +332,7 @@ function createEngine({ spotify, deezer, recco, store, now = () => Date.now(), l
     }
     const laneArtists = pick ? pick.artists : LS.flatMap(l => l.artists.slice(0, 5));
     const laneKeys = new Set(laneArtists.map(a => a.key));
-    const target = pick?.style ? null : pick?.vec || mean(LS.map(l => l.vec).filter(Boolean));
+    const target = pick?.song ? pick.vec : pick?.style ? null : pick?.vec || mean(LS.map(l => l.vec).filter(Boolean));
 
     // what you already know
     const known = new Set([...t.tracks.map(x => x.id), ...s.plays.map(p => p.id)]);
