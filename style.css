@@ -160,6 +160,7 @@ input[type=range]::-moz-range-thumb{width:14px;height:14px;border:0;border-radiu
 .lanes{display:flex;gap:8px;overflow-x:auto;padding:10px 2px 4px;margin:0 -2px;scrollbar-width:none}
 .lanes::-webkit-scrollbar{display:none}
 .lane{flex:none;display:flex;align-items:center;gap:8px;min-height:44px;padding:0 14px 0 6px;border-radius:999px;background:var(--glass);border:1px solid var(--edge);font-size:14px;white-space:nowrap}
+.lane.txt{padding:0 16px}
 .lane .av{display:flex}
 .lane .av img,.lane .av i{width:30px;height:30px;border-radius:50%;object-fit:cover;background:rgba(255,255,255,.1);border:2px solid #121016;display:block}
 .lane .av img+img{margin-left:-10px}

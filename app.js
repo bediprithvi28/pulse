@@ -278,7 +278,7 @@ async function dzSlot() { const wait = Math.max(0, dzLast + 120 - Date.now()); d
 function dzOnce(path) {
   return new Promise((res, rej) => {
     const cb = '__dz' + (++dzSeq), s = document.createElement('script');
-    const done = () => { clearTimeout(to); delete window[cb]; s.remove(); };
+    const done = () => { clearTimeout(to); window[cb] = () => {}; s.remove(); }; // a late reply after a timeout must not throw
     const to = setTimeout(() => { done(); rej(new Error('Deezer timed out')); }, 12000);
     window[cb] = d => { done(); d && d.error ? rej(Object.assign(new Error(d.error.message || 'Deezer error'), { code: d.error.code })) : res(d); };
     s.onerror = () => { done(); rej(new Error('Deezer unreachable')); };
@@ -341,8 +341,16 @@ function drawModes() {
 $('modes').onclick = e => { const b = e.target.closest('[data-mode]'); if (!b || building) return; mode = b.dataset.mode; store.set('mode', mode); drawModes(); };
 
 const initials = n => esc(String(n).replace(/[^\p{L}\p{N} ]/gu, '').trim().slice(0, 1).toUpperCase() || '♪');
+const STYLE_ORDER = ['techhouse', 'house', 'techno', 'melodic', 'dance'];
+function drawStyles() {
+  const ST = engine.STYLES; let cur = laneSel.aux; if (!String(cur).startsWith('style:')) cur = 'style:techhouse';
+  $('lanesTitle').textContent = 'Style'; $('lanesNote').textContent = 'what the room wants';
+  $('lanes').innerHTML = STYLE_ORDER.map(k => `<button class="lane txt" role="radio" data-lane="style:${k}" aria-checked="${cur === 'style:' + k}">${esc(ST[k].name)}</button>`).join('');
+}
 function drawLanes() {
-  if (!lanesData) return;
+  if (mode === 'aux') return drawStyles();
+  $('lanesTitle').textContent = 'Your lanes';
+  if (!lanesData) { $('lanesNote').textContent = ''; $('lanes').innerHTML = '<span class="skel"></span><span class="skel"></span><span class="skel"></span>'; return; }
   let cur = laneSel[mode]; if (cur !== 'mix' && !lanesData.lanes.some(l => l.id === cur)) cur = lanesData.lanes[0]?.id || 'mix';
   const chip = (id, label, arts) => `<button class="lane" role="radio" data-lane="${esc(id)}" aria-checked="${cur === id}"><span class="av">${arts.slice(0, 2).map(a => a.img ? `<img src="${esc(a.img)}" alt="">` : `<i>${initials(a.name)}</i>`).join('')}</span>${esc(label)}</button>`;
   $('lanes').innerHTML = lanesData.lanes.map(l => chip(l.id, laneLabel(l), l.artists)).join('') +
@@ -353,9 +361,9 @@ const laneLabel = l => l.artists.length > 2 ? l.artists[0].name + ' + ' + (l.art
 $('lanes').onclick = e => { const b = e.target.closest('[data-lane]'); if (!b || building) return; laneSel[mode] = b.dataset.lane; store.set('lane', laneSel); drawLanes(); };
 
 async function loadLanes(force) {
-  if (!lanesData || force) $('lanes').innerHTML = '<span class="skel"></span><span class="skel"></span><span class="skel"></span>';
+  if ((!lanesData || force) && mode !== 'aux') $('lanes').innerHTML = '<span class="skel"></span><span class="skel"></span><span class="skel"></span>';
   try { lanesData = await engine.lanes(force); drawLanes(); }
-  catch (e) { $('lanes').innerHTML = `<small class="err">${esc(e.message)}</small>`; }
+  catch (e) { if (mode !== 'aux') $('lanes').innerHTML = `<small class="err">${esc(e.message)}</small>`; }
 }
 
 const STEPS = ['Reading your listening history', 'Finding your lanes', 'Finding fresh songs in your lane', 'Matching songs on Spotify', 'Checking tempo and energy'];
