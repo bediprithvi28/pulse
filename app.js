@@ -229,10 +229,15 @@ async function loadQueue() {
   if ($('v-now').hidden) return;
   try {
     const q = (await api('/me/player/queue'))?.queue || [];
-    $('queue').innerHTML = q.slice(0, 5).map((t, i) => `<li><span class="n">${i + 1}</span><img src="${esc(t.album?.images?.at(-1)?.url || '')}" alt=""><div class="t"><b>${esc(t.name)}</b><small>${esc((t.artists || t.show && [t.show] || []).map(a => a.name).join(', '))}</small></div></li>`).join('');
+    $('queue').innerHTML = q.slice(0, 5).map((t, i) => `<li data-skip="${i + 1}" data-name="${esc(t.name)}"><span class="n">${i + 1}</span><img src="${esc(t.album?.images?.at(-1)?.url || '')}" alt=""><div class="t"><b>${esc(t.name)}</b><small>${esc((t.artists || t.show && [t.show] || []).map(a => a.name).join(', '))}</small></div></li>`).join('');
   } catch { $('queue').innerHTML = ''; }
 }
 $('qRefresh').onclick = loadQueue;
+// tap a song in Up next: skip ahead to it, keeping the rest of your queue
+$('queue').onclick = e => {
+  const li = e.target.closest('li[data-skip]'); if (!li) return;
+  act(async () => { for (let k = 0; k < +li.dataset.skip; k++) await api('/me/player/next', { method: 'POST' }); toast('Playing ' + li.dataset.name); });
+};
 
 // devices
 async function loadDevices() {
@@ -259,14 +264,15 @@ async function search() {
   try {
     const r = await api('/search?' + new URLSearchParams({ q, type: 'track', limit: 10 }));
     const items = r?.tracks?.items || [];
-    $('results').innerHTML = items.length ? items.map(t => `<li><img src="${esc(t.album?.images?.at(-1)?.url || '')}" alt=""><div class="t"><b>${esc(t.name)}</b><small>${esc(t.artists.map(a => a.name).join(', '))}</small></div><button class="chip" data-uri="${esc(t.uri)}">Queue</button></li>`).join('')
+    $('results').innerHTML = items.length ? items.map(t => `<li data-play="${esc(t.uri)}" data-name="${esc(t.name)}"><img src="${esc(t.album?.images?.at(-1)?.url || '')}" alt=""><div class="t"><b>${esc(t.name)}</b><small>${esc(t.artists.map(a => a.name).join(', '))}</small></div><button class="chip" data-uri="${esc(t.uri)}">Queue</button></li>`).join('')
       : '<li><small>No results.</small></li>';
   } catch (err) { $('results').innerHTML = `<li><small>${esc(err.message)}</small></li>`; }
 }
 $('q').oninput = () => { clearTimeout(searchTimer); searchTimer = setTimeout(search, 450); };
 $('searchForm').onsubmit = e => { e.preventDefault(); clearTimeout(searchTimer); search(); $('q').blur(); };
 $('results').onclick = e => {
-  const b = e.target.closest('button[data-uri]'); if (!b) return;
+  const b = e.target.closest('button[data-uri]');
+  if (!b) { const li = e.target.closest('li[data-play]'); if (li) act(async () => { await playUris([li.dataset.play]); toast('Playing ' + li.dataset.name); }); return; }
   act(async () => { await api('/me/player/queue?' + new URLSearchParams({ uri: b.dataset.uri }), { method: 'POST' }); b.textContent = 'Queued'; b.disabled = true; });
 };
 
@@ -527,7 +533,9 @@ function endSwipe() {
     c.querySelector('.stamp.yes').style.opacity = Math.max(0, Math.min(1, dx / 90));
     c.querySelector('.stamp.no').style.opacity = Math.max(0, Math.min(1, -dx / 90));
   });
-  const up = () => { if (x0 === null) return; x0 = null; if (Math.abs(dx) > 90) decide(dx > 0); else { c.style.transition = 'transform .2s'; c.style.transform = ''; c.querySelectorAll('.stamp').forEach(x => x.style.opacity = 0); } };
+  const up = () => { if (x0 === null) return; x0 = null;
+    if (Math.abs(dx) < 6) { const t = deck[di]; if (t) { audio.pause(); act(async () => { await playUris([t.uri]); toast('Playing the full song in Spotify'); }); } return; }
+    if (Math.abs(dx) > 90) decide(dx > 0); else { c.style.transition = 'transform .2s'; c.style.transform = ''; c.querySelectorAll('.stamp').forEach(x => x.style.opacity = 0); } };
   c.addEventListener('pointerup', up); c.addEventListener('pointercancel', up);
 }
 $('swYes').onclick = () => decide(true);
