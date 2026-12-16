@@ -147,7 +147,7 @@ function draw() {
   $('artist').textContent = it ? it.artists.map(a => a.name).join(', ') : 'Pulse controls the Spotify app on your phone.';
   const img = it?.album?.images?.[0]?.url || '';
   if (($('cover').getAttribute('src') || '') !== img) { if (img) $('cover').src = img; else $('cover').removeAttribute('src'); }
-  $('devName').textContent = state?.device?.name || 'No device';
+  $('devName').textContent = state?.device?.name || 'Tap to connect';
   $('devDot').classList.toggle('on', !!state?.device);
   const playing = !!state?.is_playing;
   $('icoPlay').toggleAttribute('hidden', playing); $('icoPause').toggleAttribute('hidden', !playing);
@@ -171,17 +171,17 @@ function tick() {
 
 async function poll() {
   if (document.hidden || $('app').hidden) return;
-  try { state = await api('/me/player'); stamp = Date.now(); draw(); }
+  try { state = await api('/me/player'); stamp = Date.now(); draw(); if (!state?.device) autoConnect(); }
   catch (e) { if (!/connect/i.test(e.message)) say(e.message); }
 }
 async function act(fn) {
   try { await fn(); setTimeout(poll, 400); }
-  catch (e) { say(e.message); }
+  catch (e) { if (!e.silent) say(e.message); }
 }
 
 $('play').onclick = () => act(async () => {
   if (state?.is_playing) { await api('/me/player/pause', { method: 'PUT' }); state.is_playing = false; }
-  else { await api('/me/player/play', { method: 'PUT' }); if (state) state.is_playing = true; }
+  else { await playBody({}); if (state) state.is_playing = true; }
   stamp = Date.now(); draw();
 });
 $('next').onclick = () => act(() => api('/me/player/next', { method: 'POST' }));
@@ -249,7 +249,7 @@ async function loadDevices() {
       : '<li><small>No devices found.</small></li>';
   } catch (e) { $('devices').innerHTML = `<li><small>${esc(e.message)}</small></li>`; }
 }
-$('devBtn').onclick = () => { $('sheet').hidden = false; loadDevices(); };
+$('devBtn').onclick = async () => { const d = await pickDevice().catch(() => null); if (!d && !state?.device) return showWake(); $('sheet').hidden = false; loadDevices(); };
 $('devClose').onclick = () => $('sheet').hidden = true;
 $('devRefresh').onclick = loadDevices;
 $('sheet').onclick = e => { if (e.target === $('sheet')) $('sheet').hidden = true; };
@@ -317,17 +317,53 @@ function toast(t) {
 }
 
 // play a list of songs, waking a device if none is active
-async function playUris(uris, offset = 0, positionMs = 0) {
-  const body = JSON.stringify({ uris, offset: { position: offset }, ...(positionMs ? { position_ms: positionMs } : {}) });
+// ---------- always find a place to play ----------
+// Spotify on the phone is the speaker. If it's asleep, Pulse wakes it and finishes the play when you come back.
+const silent = msg => Object.assign(new Error(msg), { silent: true });
+let pendingPlay = null;
+async function pickDevice() {
+  const d = (await api('/me/player/devices'))?.devices || [];
+  return d.find(x => x.is_active) || d.find(x => x.type === 'Smartphone') || d.find(x => x.type === 'Computer') || d[0] || null;
+}
+async function playBody(obj) {
+  const body = Object.keys(obj).length ? JSON.stringify(obj) : undefined;
   try { await api('/me/player/play', { method: 'PUT', body }); }
   catch (e) {
     if (!/No active device/.test(e.message)) throw e;
-    const d = (await api('/me/player/devices'))?.devices || [];
-    const dev = d.find(x => x.type === 'Smartphone') || d[0];
-    if (!dev) throw new Error('Open the Spotify app for a second so Pulse can find your phone, then tap again.');
+    const dev = await pickDevice();
+    if (!dev) { pendingPlay = obj; showWake(); throw silent('waking'); }
     await api('/me/player/play?device_id=' + encodeURIComponent(dev.id), { method: 'PUT', body });
   }
   setTimeout(poll, 700);
+}
+function playUris(uris, offset = 0, positionMs = 0) { return playBody({ uris, offset: { position: offset }, ...(positionMs ? { position_ms: positionMs } : {}) }); }
+function showWake() { $('wake').hidden = false; }
+$('wakeClose').onclick = () => { $('wake').hidden = true; pendingPlay = null; };
+// back from Spotify: finish what you tapped
+async function resumePending() {
+  if (!pendingPlay || document.hidden) return;
+  $('wake').hidden = true;
+  for (let i = 0; i < 4 && pendingPlay; i++) {
+    await new Promise(r => setTimeout(r, 900 + i * 700));
+    const dev = await pickDevice().catch(() => null);
+    if (!dev) continue;
+    const obj = pendingPlay; pendingPlay = null;
+    try { await api('/me/player/play?device_id=' + encodeURIComponent(dev.id), { method: 'PUT', body: Object.keys(obj).length ? JSON.stringify(obj) : undefined }); toast('Playing'); setTimeout(poll, 600); }
+    catch (e) { toast(e.message); }
+    return;
+  }
+  if (pendingPlay) { showWake(); }
+}
+document.addEventListener('visibilitychange', resumePending);
+// connect on open: if Spotify is awake on your phone but idle, make it the active speaker so everything just works
+let lastAuto = 0;
+async function autoConnect() {
+  if (Date.now() - lastAuto < 20000) return; lastAuto = Date.now();
+  try {
+    const dev = await pickDevice(); if (!dev || dev.is_active) return;
+    await api('/me/player', { method: 'PUT', body: JSON.stringify({ device_ids: [dev.id], play: false }) });
+    setTimeout(poll, 800);
+  } catch {}
 }
 
 // ---------- modes ----------
@@ -385,6 +421,7 @@ async function loadLanes(force) {
 const STEPS = ['Reading your listening history', 'Finding your lanes', 'Finding fresh songs in your lane', 'Matching songs on Spotify', 'Checking tempo and energy'];
 $('build').onclick = async () => {
   if (building) return;
+  if (mode === 'swipe') unlockAudio();
   building = true; $('build').disabled = true; $('buildErr').textContent = '';
   const st = $('steps'); st.hidden = false;
   st.innerHTML = STEPS.map(x => `<li>${esc(x)}</li>`).join('');
@@ -509,6 +546,10 @@ function showCard() {
   };
   if (pvUrl[t.id] !== undefined) go(pvUrl[t.id]); else pvP[t.id].then(go);
 }
+// iPhone lets a page make sound only after a tap. Playing a silent clip inside the tap that starts a round
+// unlocks this player for the rest of the round, so every next clip can start by itself.
+const SILENT = 'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=';
+function unlockAudio() { if (unlocked) return; try { audio.src = SILENT; const p = audio.play(); unlocked = true; p && p.catch(() => {}); } catch {} }
 // iPhone only lets sound start from a tap; if it refuses, show a big tap-to-play button instead of staying silent
 function playClip() {
   audio.play().then(() => { $('swStart').hidden = true; }).catch(() => { $('swStart').textContent = 'Tap to hear it'; $('swStart').disabled = false; $('swStart').hidden = false; });
@@ -564,7 +605,7 @@ $('swSave').onclick = () => act(async () => {
   } catch (e) { b.disabled = false; b.textContent = 'Save picks as playlist'; throw e; }
 });
 $('swMore').onclick = async () => {
-  const b = $('swMore'); b.disabled = true; b.textContent = 'Finding more…';
+  unlockAudio(); const b = $('swMore'); b.disabled = true; b.textContent = 'Finding more…';
   try { openSwipe(await engine.build({ mode: 'swipe', laneId: swLane })); }
   catch (e) { toast(e.message); }
   finally { b.disabled = false; b.textContent = 'Swipe more'; }
@@ -589,12 +630,7 @@ $('drops').onclick = e => {
     try {
       const a = await engine.findAlbum(d);
       if (!a) throw new Error('Couldn\'t find "' + d.title + '" on Spotify yet.');
-      await api('/me/player/play', { method: 'PUT', body: JSON.stringify({ context_uri: a.uri }) }).catch(async err => {
-        if (!/No active device/.test(err.message)) throw err;
-        const dv = (await api('/me/player/devices'))?.devices || []; const dev = dv.find(x => x.type === 'Smartphone') || dv[0];
-        if (!dev) throw new Error('Open the Spotify app for a second, then tap Play again.');
-        await api('/me/player/play?device_id=' + encodeURIComponent(dev.id), { method: 'PUT', body: JSON.stringify({ context_uri: a.uri }) });
-      });
+      await playBody({ context_uri: a.uri });
       toast('Playing ' + d.title);
     } finally { b.textContent = 'Play'; }
   });

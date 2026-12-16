@@ -288,3 +288,4 @@ input[type=range]::-moz-range-thumb{width:14px;height:14px;border:0;border-radiu
 
 .list li.tapped{background:color-mix(in srgb,var(--a1) 18%,transparent)}
 .ver{color:var(--dim);font-size:11px;margin:10px 0 0}
+.wakebtn{display:grid;place-items:center;text-decoration:none;margin:14px 0 8px}
