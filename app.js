@@ -355,6 +355,24 @@ async function resumePending() {
   if (pendingPlay) { showWake(); }
 }
 document.addEventListener('visibilitychange', resumePending);
+// open Spotify automatically when Pulse opens and Spotify isn't running, so it's ready to play
+let lastWakeTry = 0;
+async function autoWake() {
+  if (store.get('autoWake') === false || document.hidden || $('app').hidden) return;
+  if (Date.now() - lastWakeTry < 5 * 6e4) return;
+  const dev = await pickDevice().catch(() => undefined);
+  if (dev !== null) return; // Spotify is awake somewhere (or we couldn't check)
+  lastWakeTry = Date.now();
+  toast('Opening Spotify so it\'s ready. Tap ◀ Pulse at the top left to come back.');
+  setTimeout(() => {
+    location.href = 'spotify:';
+    // if iPhone didn't switch apps, offer the button instead
+    setTimeout(() => { if (!document.hidden) showWake(); }, 1500);
+  }, 900);
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden && !pendingPlay) autoWake(); });
+$('autoWake').checked = store.get('autoWake') !== false;
+$('autoWake').onchange = () => store.set('autoWake', $('autoWake').checked);
 // connect on open: if Spotify is awake on your phone but idle, make it the active speaker so everything just works
 let lastAuto = 0;
 async function autoConnect() {
@@ -724,6 +742,7 @@ $('logout').onclick = signOut;
   setInterval(() => { if (!document.hidden) tick(); }, 500);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) poll(); });
   engine.syncHistory();
+  setTimeout(autoWake, 1200);
   setInterval(() => { if (!document.hidden) engine.syncHistory(); }, 10 * 6e4);
 })();
 }
