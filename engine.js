@@ -12,11 +12,15 @@ const MODES = {
   walk:  { name: 'Walk',  energy: [.35, .8, .58], dance: [.5, 1, .68], speech: [0, .6, .12], tempo: [95, 130],  order: 'steady', newShare: .7 },
   focus: { name: 'Focus', energy: [.2, .65, .42], dance: [.3, .9, .6], speech: [0, .2, .06], tempo: [80, 130],  order: 'steady', newShare: .65 },
   swipe: { name: 'Swipe', energy: [.3, 1, .7], dance: [0, 1, .6], speech: [0, 1, .15], tempo: [70, 180], order: 'steady', newShare: 1 },
+  dial:  { name: 'Dial', energy: [.3, 1, .7], dance: [0, 1, .6], speech: [0, 1, .15], tempo: [70, 180], order: 'steady', newShare: .75 },
   like:  { name: 'Like this', energy: [.3, 1, .7], dance: [0, 1, .6], speech: [0, 1, .1], tempo: [70, 180], order: 'steady', newShare: .85 },
   aux:   { name: 'Aux',   energy: [.6, 1, .8],  dance: [.62, 1, .8],  speech: [0, .5, .12], tempo: [100, 160], order: 'build',  newShare: .6 }
 };
 // Aux is a dance thing: pick a style. Seeds are your own artists in that style first, then these.
 const STYLES = {
+  chillrap:  { name: 'Chill rap', tempo: [70, 150], energy: [.25, .68, .45], speech: [0, .45, .15], seeds: ['Lucki', 'Larry June', 'Isaiah Rashad', 'MAC MILLER', 'Smino', 'Earl Sweatshirt', 'Autumn!', 'Joey Bada$$'] },
+  lofi:      { name: 'Lo-fi beats', tempo: [65, 100], energy: [.1, .5, .3], speech: [0, .15, .04], seeds: ['Nujabes', 'Idealism', 'Tomppabeats', 'Jinsang', 'J Dilla'] },
+  chillvibes:{ name: 'Chill vibes', tempo: [70, 130], energy: [.2, .62, .4], speech: [0, .3, .07], seeds: ['Brent Faiyaz', 'Daniel Caesar', 'Steve Lacy', 'Frank Ocean', 'Joji', 'd4vd', 'Kali Uchis', 'Dijon'] },
   rage:      { name: 'Rage', tempo: [140, 175], energy: [.7, 1, .9], seeds: ['Ken Carson', 'Destroy Lonely', 'Homixide Gang', 'Yeat', 'xtsy*', 'Nettspend', 'OsamaSon', 'LAZER DIM 700', 'che', 'Playboi Carti'] },
   rap:       { name: 'Rap', tempo: [125, 165], energy: [.6, .95, .8], seeds: ['Playboi Carti', 'Don Toliver', 'Travis Scott', 'Lil Uzi Vert', 'Future', '21 Savage', 'Destroy Lonely', 'Yeat'] },
   spanish:   { name: 'Spanish', tempo: [88, 150], energy: [.6, 1, .82], seeds: ['Eladio Carrion', 'Anuel AA', 'Myke Towers', 'Bryant Myers', 'Young Miko', 'Quevedo', 'Bad Bunny', 'Arcangel'] },
@@ -114,8 +118,9 @@ function createEngine({ spotify, deezer, recco, store, now = () => Date.now(), l
     else { delete s.rest[track.id]; (s.keep ||= {})[track.id] = now() + REST_WINDOW; }
     save(s);
   }
-  function feedback(t, kind) { // kind: love | less | never | skip
+  function feedback(t, kind) { // kind: love | less | pass | never | skip
     const s = S(), a = nameKey(t.artist);
+    (s.log ||= []).push({ k: kind, at: now(), a: t.artist || '', id: t.id }); s.log = s.log.filter(e => now() - e.at < 60 * DAY);
     const d = { love: .25, less: -.25, pass: -.12, skip: -.08, never: -1 }[kind] || 0;
     s.artistBias[a] = clamp((s.artistBias[a] || 0) + d, -1, 1);
     if (kind === 'never') s.never.tracks[t.id] = { name: t.name, artist: t.artist };
@@ -263,6 +268,22 @@ function createEngine({ spotify, deezer, recco, store, now = () => Date.now(), l
   }
   function markSeen(id) { const s = S(); (s.seen ||= {})[id] = now(); for (const [k, v] of Object.entries(s.seen)) if (now() - v > 120 * DAY) delete s.seen[k]; save(s); }
 
+  // ----- weekly stats -----
+  function stats() {
+    const s = S(), wk = now() - 7 * DAY;
+    const plays = s.plays.filter(p => p.at > wk);
+    const found = new Set(); Object.values(s.sessions || {}).forEach(x => [...(x.tracks || []), ...(x.more || [])].forEach(t => t.isNew && found.add(t.id)));
+    const newPlays = plays.filter(p => found.has(p.id));
+    const by = (list, f) => { const c = {}; list.forEach(x => { const k = f(x); if (k) c[k] = (c[k] || 0) + 1; }); return Object.entries(c).sort((a, b) => b[1] - a[1]); };
+    const log = (s.log || []).filter(e => e.at > wk);
+    return {
+      plays: plays.length, songs: new Set(plays.map(p => p.id)).size, newPlays: newPlays.length,
+      saved: log.filter(e => e.k === 'love').length, passed: log.filter(e => e.k === 'pass' || e.k === 'less' || e.k === 'never').length,
+      topArtists: by(plays, p => p.a).slice(0, 3), topNew: by(newPlays, p => p.a).slice(0, 3),
+      topSong: by(plays, p => p.n && p.n + ' · ' + p.a)[0] || null, resting: Object.keys(s.rest).length
+    };
+  }
+
   // ----- new drops: fresh releases from your artists and the ones next to them -----
   async function drops(force) {
     const hit = !force && cache.get('drops', 12 * 36e5); if (hit) return hit;
@@ -296,7 +317,8 @@ function createEngine({ spotify, deezer, recco, store, now = () => Date.now(), l
   }
 
   // ----- build a session -----
-  async function build({ mode, laneId, size = 25, onStep = () => {}, rnd = Math.random, song }) {
+  async function build({ mode, laneId, size = 25, onStep = () => {}, rnd = Math.random, song, energy, gems }) {
+    if (gems == null) gems = store.get('gems') ?? .5;
     // "more like this song": seeds are the song's artists plus their circle; targets come from the song itself
     if (song || String(laneId || '').startsWith('song:')) {
       song ||= S().songSeeds?.[laneId.slice(5)];
@@ -313,14 +335,15 @@ function createEngine({ spotify, deezer, recco, store, now = () => Date.now(), l
         for (const a of home?.artists || []) if (a.dz && !arts.some(x => x.key === a.key)) arts.push({ ...a, w: 0 });
       }
       const M2 = { ...MODES.like, ...(f ? { energy: [Math.max(0, f.energy - .2), Math.min(1, f.energy + .2), f.energy], tempo: f.tempo ? [f.tempo - 12, f.tempo + 12] : MODES.like.tempo } : {}) };
-      return buildCore({ mode: 'like', laneId: 'song:' + song.id, size, onStep, rnd, M: M2, pick: { id: 'song:' + song.id, name: song.name, artists: arts, vec: f ? vec(f) : null, style: true, song: true } });
+      return buildCore({ mode: 'like', laneId: 'song:' + song.id, size, onStep, rnd, gems, M: M2, pick: { id: 'song:' + song.id, name: song.name, artists: arts, vec: f ? vec(f) : null, style: true, song: true } });
     }
-    return buildCore({ mode, laneId, size, onStep, rnd });
+    return buildCore({ mode, laneId, size, onStep, rnd, energy, gems });
   }
-  async function buildCore({ mode, laneId, size, onStep, rnd, M: forcedM, pick: forcedPick }) {
+  async function buildCore({ mode, laneId, size, onStep, rnd, M: forcedM, pick: forcedPick, energy, gems = .5 }) {
     const style = String(laneId || '').startsWith('style:') ? STYLES[laneId.slice(6)] : null;
-    const M = forcedM ? forcedM : style ? { ...MODES[mode], tempo: style.tempo, energy: style.energy, ...(style.dance ? { speech: [0, .3, .06] } : {}) } : MODES[mode];
+    let M = forcedM ? forcedM : style ? { ...MODES[mode], tempo: style.tempo, energy: style.energy, ...(style.speech ? { speech: style.speech } : style.dance ? { speech: [0, .3, .06] } : {}) } : MODES[mode];
     if (!M) throw new Error('Unknown mode');
+    if (energy != null) M = { ...M, energy: [Math.max(0, energy - .25), Math.min(1, energy + .2), energy] };
     onStep('Reading your listening history');
     const s = await syncHistory();
     const t = await taste();
@@ -411,7 +434,9 @@ function createEngine({ spotify, deezer, recco, store, now = () => Date.now(), l
       const laneFit = v && target ? clamp(1 - dist(vec(v), target) / 1.2) : .55;
       const bias = s.artistBias[nameKey(x.artist)] || 0;
       const pop = mode === 'aux' ? (x.rank || 0) / maxRank * .15 : 0;
-      return modeFit * .45 + laneFit * .3 + (isNew ? x.w * .25 : .25) + bias * .2 + pop;
+      // hidden gems (beta): 0 leans to well-known songs, 1 to underground ones
+      const gem = isNew && x.rank ? (1 - 2 * gems) * ((x.rank || 0) / maxRank - .5) * .35 : 0;
+      return modeFit * .45 + laneFit * .3 + (isNew ? x.w * .25 : .25) + bias * .2 + pop + gem;
     };
     const fresh = matched.map(x => ({ ...x, isNew: true, f: f[x.id], score: score(x, true) })).sort((a, b) => b.score - a.score);
     const loved = favs.map(x => ({ ...x, src: 'your favourite', isNew: false, f: f[x.id], score: score(x, false) })).filter(x => x.score > .5).sort((a, b) => b.score - a.score);
@@ -447,12 +472,12 @@ function createEngine({ spotify, deezer, recco, store, now = () => Date.now(), l
     }
     const slim = x => ({ id: x.id, uri: x.uri, name: x.name, artist: x.artist, img: x.img, big: x.big || x.cover || x.img, dzid: x.dzid, src: x.src, isNew: x.isNew,
       bpm: x.f?.tempo ? Math.round(x.f.tempo) : null, energy: x.f?.energy != null ? Math.round(x.f.energy * 100) : null });
-    const session = { mode, laneId: laneId || 'mix', lane: pick ? pick.name : 'Mix', at: now(), tracks: out.map(slim), more: more.slice(0, 45).map(slim) };
+    const session = { mode, energy, laneId: laneId || 'mix', lane: pick ? pick.name : 'Mix', at: now(), tracks: out.map(slim), more: more.slice(0, 45).map(slim) };
     const st = S(); st.sessions[mode] = session; save(st);
     return session;
   }
 
-  return { MODES, STYLES, build, drops, findAlbum, preview, markSeen, lanes, taste, syncHistory, logPlay, rest, feedback, blockArtist, unblockTrack, state: S, features };
+  return { MODES, STYLES, build, stats, drops, findAlbum, preview, markSeen, lanes, taste, syncHistory, logPlay, rest, feedback, blockArtist, unblockTrack, state: S, features };
 }
 
 root.PulseEngine = { createEngine, MODES, STYLES, _test: { norm, nameKey, fit, tempoFit, isBolly } };

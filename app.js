@@ -103,7 +103,7 @@ function tab(v) {
   document.querySelectorAll('.tabs button').forEach(b => b.dataset.v === v ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current'));
   if (v === 'search') setTimeout(() => $('q').focus(), 50);
   if (v === 'now') loadQueue();
-  if (v === 'modes') { drawModes(); drawTaste(); if (!lanesData) loadLanes(); loadDrops(); }
+  if (v === 'modes') { drawModes(); drawTaste(); drawStats(); if (!lanesData) loadLanes(); loadDrops(); }
   window.scrollTo(0, 0);
 }
 document.querySelector('.tabs').onclick = e => { const b = e.target.closest('button[data-v]'); if (b) tab(b.dataset.v); };
@@ -388,6 +388,7 @@ async function autoConnect() {
 const EQ = {
   gym: '<b>EQ for the gym:</b> Hip-Hop or Bass Booster.',
   walk: '<b>EQ for walks:</b> Lounge, or Flat with headphones.',
+  dial: '',
   focus: '<b>EQ for focus:</b> Treble Reducer, softer on the ears.',
   swipe: '', like: '',
   aux: '<b>EQ on a car or speaker:</b> Loudness, or Small Speakers on a Bluetooth speaker.'
@@ -407,6 +408,7 @@ const initials = n => esc(String(n).replace(/[^\p{L}\p{N} ]/gu, '').trim().slice
 const STYLE_SETS = {
   gym: { title: 'Feel', note: 'what you feel like today', list: ['rage', 'rap', 'spanish', 'techhouse'], mix: 'Your mix', def: 'style:rage' },
   aux: { title: 'Style', note: 'what the room wants', list: ['techhouse', 'house', 'techno', 'melodic', 'dance'], def: 'style:techhouse' },
+  focus: { title: 'Feel', note: 'stays in the background', list: ['chillrap', 'lofi', 'chillvibes'], mix: 'Your mix', def: 'style:chillrap' },
   swipe: { title: 'Find from', note: 'where the new songs come from', list: ['rage', 'rap', 'spanish', 'techhouse', 'house', 'techno', 'melodic'], mix: 'Your mix', def: 'mix', mixFirst: true }
 };
 function drawStyles() {
@@ -476,7 +478,7 @@ function drawSession() {
 const playable = s => s.tracks.filter(t => (store.get('fb') || {})[t.id] !== 'never');
 // endless: Play sends the session plus everything lined up behind it; near the end Pulse finds more
 const fullList = s => [...s.tracks, ...(s.more || [])].filter(t => (store.get('fb') || {})[t.id] !== 'never').slice(0, 100);
-function goLive(s, list) { store.set('live', { mode: s.mode, laneId: s.laneId, ids: list.map(t => t.id) }); }
+function goLive(s, list) { store.set('live', { mode: s.mode, laneId: s.laneId, energy: s.energy, ids: list.map(t => t.id) }); }
 let topping = false;
 async function endless(it) {
   const live = store.get('live'); if (!live || !it) return;
@@ -485,7 +487,7 @@ async function endless(it) {
   if (live.ids.length - 1 - idx > 3 || topping) return;
   topping = true;
   try {
-    const s = await engine.build({ mode: live.mode, laneId: live.laneId });
+    const s = await engine.build({ mode: live.mode, laneId: live.laneId, energy: live.energy ?? undefined });
     const have = new Set(live.ids);
     const add = fullList(s).filter(t => !have.has(t.id)).slice(0, 20);
     for (const t of add) await api('/me/player/queue?' + new URLSearchParams({ uri: t.uri }), { method: 'POST' });
@@ -529,6 +531,77 @@ $('sTracks').onclick = e => {
   li.classList.add('tapped'); setTimeout(() => li.classList.remove('tapped'), 600); toast('Starting ' + t.name + '…');
   act(async () => { await playUris(list.map(x => x.uri), idx); goLive(s, list); });
 };
+
+// ---------- vibe dial ----------
+const ZONES = [
+  { name: 'Chill', sub: 'low-key, keeps you locked in', lane: 'style:chillrap', energy: .4, c1: '#5ec8ff', c2: '#7c5cff' },
+  { name: 'Smooth', sub: 'easy groove, nothing loud', lane: 'mix', energy: .55, c1: '#5ef2d0', c2: '#5ec8ff' },
+  { name: 'Yours', sub: 'your usual, all your lanes', lane: 'mix', energy: .7, c1: '#c77dff', c2: '#ff4fb8' },
+  { name: 'Hype', sub: 'rap that hits hard', lane: 'style:rap', energy: .8, c1: '#ff9f1c', c2: '#ff4fb8' },
+  { name: 'Rage', sub: 'full send', lane: 'style:rage', energy: .93, c1: '#ff3b30', c2: '#ff9f1c' }
+];
+{
+  const svg = $('dialSvg'), arc = $('dialArc'), knob = $('dialKnob'), R = 96, CX = 120, CY = 118;
+  const LEN = Math.PI * R;
+  let val = (store.get('dial') ?? 2) / 4, zone = Math.round(val * 4), dragging = false, timer = null, tuning = false;
+  const pt = v => { const a = Math.PI * (1 - v); return [CX + R * Math.cos(a), CY - R * Math.sin(a)]; };
+  // ticks + labels
+  $('dialTicks').innerHTML = ZONES.map((z, i) => { const [x, y] = pt(i / 4); const [lx, ly] = [CX + (R + 22) * Math.cos(Math.PI * (1 - i / 4)), CY - (R + 22) * Math.sin(Math.PI * (1 - i / 4))];
+    const [tx, ty] = i === 0 || i === 4 ? [x, CY + 24] : [lx, ly + 4];
+    return `<circle cx="${x}" cy="${y}" r="3" class="tick" data-z="${i}"/><text x="${tx}" y="${ty}" text-anchor="middle" class="tlabel" data-z="${i}">${z.name.toUpperCase()}</text>`; }).join('');
+  function paint(v, live) {
+    const z = ZONES[Math.round(v * 4)];
+    arc.style.strokeDasharray = `${LEN * v} ${LEN}`;
+    const [x, y] = pt(v); knob.setAttribute('cx', x); knob.setAttribute('cy', y);
+    $('dialCard').style.setProperty('--d1', z.c1); $('dialCard').style.setProperty('--d2', z.c2);
+    $('dialName').textContent = z.name; $('dialSub').textContent = tuning ? 'Re-tuning your queue…' : z.sub;
+    svg.querySelectorAll('[data-z]').forEach(e => e.classList.toggle('on', +e.dataset.z === Math.round(v * 4)));
+    const nz = Math.round(v * 4); if (live && nz !== zone) { zone = nz; $('dialName').classList.remove('pop'); void $('dialName').offsetWidth; $('dialName').classList.add('pop'); }
+  }
+  const fromEvent = e => { const r = svg.getBoundingClientRect(); const x = (e.clientX - r.left) / r.width * 288 - 24 - CX, y = CY - ((e.clientY - r.top) / r.height * 158 - 16);
+    let a = Math.atan2(Math.max(y, -40), x); if (a < 0) a = x > 0 ? 0 : Math.PI; return Math.max(0, Math.min(1, 1 - a / Math.PI)); };
+  svg.addEventListener('pointerdown', e => { dragging = true; svg.setPointerCapture(e.pointerId); val = fromEvent(e); paint(val, true); clearTimeout(timer); });
+  svg.addEventListener('pointermove', e => { if (!dragging) return; val = fromEvent(e); paint(val, true); });
+  const release = () => { if (!dragging) return; dragging = false; val = Math.round(val * 4) / 4; zone = val * 4; store.set('dial', zone);
+    knob.classList.add('snap'); paint(val); setTimeout(() => knob.classList.remove('snap'), 300);
+    clearTimeout(timer); timer = setTimeout(() => retune(zone), 500); };
+  svg.addEventListener('pointerup', release); svg.addEventListener('pointercancel', release);
+  async function retune(z) {
+    if (tuning) return; tuning = true; $('dialCard').classList.add('tuning'); paint(val);
+    try {
+      const Z = ZONES[z];
+      const s = await engine.build({ mode: 'dial', laneId: Z.lane, energy: Z.energy, onStep: x => { $('dialSub').textContent = x + '…'; } });
+      const list = fullList(s); if (!list.length) throw new Error('No songs found for ' + Z.name + ' right now.');
+      const it = state?.item;
+      if (it && state.is_playing) {
+        const pos = (state.progress_ms || 0) + (Date.now() - stamp);
+        const all = [{ id: it.id, uri: it.uri }, ...list.filter(t => t.id !== it.id)];
+        await playUris(all.map(t => t.uri), 0, pos); goLive(s, all);
+        toast(Z.name + ' mode: your next ' + list.length + ' songs are re-tuned');
+      } else { await playUris(list.map(t => t.uri)); goLive(s, list); toast('Playing ' + Z.name); }
+    } catch (e) { if (!e.silent) toast(e.message); }
+    finally { tuning = false; $('dialCard').classList.remove('tuning'); paint(val); }
+  }
+  paint(val);
+}
+
+// ---------- hidden gems (beta) ----------
+$('gems').value = Math.round((store.get('gems') ?? .5) * 100);
+const gemsLabel = () => { const v = +$('gems').value; $('gemsVal').textContent = v < 35 ? 'Leaning well-known' : v > 65 ? 'Leaning underground' : 'Balanced'; $('gems').style.setProperty('--p', v + '%'); };
+$('gems').oninput = gemsLabel; $('gems').onchange = () => { store.set('gems', +$('gems').value / 100); toast('Next sessions will use this'); };
+gemsLabel();
+
+// ---------- weekly stats ----------
+function drawStats() {
+  const s = engine.stats();
+  const tops = l => l.length ? l.map(([a, n]) => `<span>${esc(a)} <i>${n}</i></span>`).join('') : '<span class="dimmed">Nothing yet</span>';
+  $('statsBody').innerHTML = `<div class="nums">
+    <div><b>${s.plays}</b><small>plays</small></div><div><b>${s.newPlays}</b><small>new finds played</small></div>
+    <div><b>${s.saved}</b><small>loved</small></div><div><b>${s.passed}</b><small>passed</small></div></div>
+    <h4>Most played artists</h4><div class="tops">${tops(s.topArtists)}</div>
+    <h4>Top new finds</h4><div class="tops">${tops(s.topNew)}</div>
+    ${s.topSong ? `<h4>On repeat</h4><p class="hint">${esc(s.topSong[0])} · ${s.topSong[1]} plays</p>` : ''}`;
+}
 
 // ---------- swipe ----------
 const audio = new Audio(); audio.preload = 'auto'; audio.setAttribute('playsinline', '');

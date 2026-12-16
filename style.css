@@ -291,3 +291,42 @@ input[type=range]::-moz-range-thumb{width:14px;height:14px;border:0;border-radiu
 .wakebtn{display:grid;place-items:center;text-decoration:none;margin:14px 0 8px}
 .toggle{display:flex;gap:10px;align-items:center;margin-top:16px;font-size:14px}
 .toggle input{width:20px;height:20px;min-height:0;accent-color:var(--a1);flex:none}
+
+/* vibe dial */
+.dialcard{padding:14px 16px 6px;--d1:#c77dff;--d2:#ff4fb8;transition:box-shadow .4s}
+.dialcard .head small{color:var(--dim);font-size:12px}
+.dialcard{box-shadow:0 14px 40px -18px var(--d2),inset 0 1px 0 rgba(255,255,255,.08)}
+#dialSvg{width:100%;display:block;touch-action:none;user-select:none;-webkit-user-select:none;cursor:grab;overflow:visible}
+#dialSvg .track{fill:none;stroke:rgba(255,255,255,.1);stroke-width:14;stroke-linecap:round}
+#dialSvg .arc{fill:none;stroke:url(#dg);stroke-width:14;stroke-linecap:round;filter:drop-shadow(0 0 8px var(--d2));transition:stroke-dasharray .25s}
+#dialSvg .knob{fill:#fff;stroke:var(--d2);stroke-width:4;filter:drop-shadow(0 0 10px var(--d2));transition:cx .25s,cy .25s}
+#dialSvg .knob.snap{animation:knob .3s}
+@keyframes knob{50%{r:17}}
+#dialSvg .tick{fill:rgba(255,255,255,.25)}
+#dialSvg .tick.on{fill:#fff}
+#dialSvg .tlabel{font:700 8.5px Inter,sans-serif;fill:var(--dim);letter-spacing:.06em;cursor:pointer}
+#dialSvg .tlabel.on{fill:var(--ink)}
+#dialSvg .dname{font:800 30px Syne,sans-serif;fill:var(--ink);transform-origin:120px 96px}
+#dialSvg .dname.pop{animation:pop .3s}
+@keyframes pop{40%{transform:scale(1.15)}}
+#dialSvg .dsub{font:500 10.5px Inter,sans-serif;fill:var(--mute)}
+.dialcard.tuning #dialSvg .arc{animation:pulse 1s ease-in-out infinite}
+@keyframes pulse{50%{opacity:.45}}
+
+/* hidden gems */
+.gemsbox .head small{color:var(--mute);font-size:12px}
+.beta{font:700 9px Inter,sans-serif;letter-spacing:.08em;padding:2px 6px;border-radius:6px;background:color-mix(in srgb,var(--a2) 35%,transparent);vertical-align:3px;margin-left:4px}
+.gemsbox input{margin-top:6px}
+.ends{display:flex;justify-content:space-between;color:var(--dim);font-size:12px}
+
+/* stats */
+.stats{padding:14px 16px}
+.stats .head small{color:var(--dim);font-size:12px}
+.nums{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-top:12px;text-align:center}
+.nums b{display:block;font:800 26px Syne,sans-serif;background:linear-gradient(100deg,var(--a1),var(--a2));-webkit-background-clip:text;background-clip:text;color:transparent}
+.nums small{color:var(--mute);font-size:11px;line-height:1.2;display:block}
+.stats h4{margin:14px 0 6px;font-size:13px;color:var(--mute);font-weight:600}
+.tops{display:flex;flex-wrap:wrap;gap:6px}
+.tops span{background:var(--glass2);border:1px solid var(--edge);border-radius:999px;padding:4px 10px;font-size:13px}
+.tops i{font-style:normal;color:var(--dim);margin-left:4px}
+.tops .dimmed{color:var(--dim)}

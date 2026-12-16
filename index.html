@@ -14,7 +14,7 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Syne:wght@600;700;800&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=15">
+<link rel="stylesheet" href="style.css?v=16">
 </head>
 <body>
 <div class="aura" aria-hidden="true"><i class="g1"></i><i class="g2"></i><i class="grid"></i></div>
@@ -85,6 +85,19 @@
     <button class="likethis" id="likeThis"><svg viewBox="0 0 24 24"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/></svg><span id="likeThisTxt">More like this song</span></button>
     <p class="msg" id="msg" role="status"></p>
 
+    <div class="glass dialcard" id="dialCard">
+      <div class="head"><h3>Vibe dial</h3><small>turn it, your queue follows</small></div>
+      <svg id="dialSvg" viewBox="-24 -16 288 158" aria-label="Vibe dial">
+        <defs><linearGradient id="dg" x1="0" x2="1"><stop offset="0" stop-color="#5ec8ff"/><stop offset=".5" stop-color="#c77dff"/><stop offset=".75" stop-color="#ff9f1c"/><stop offset="1" stop-color="#ff3b30"/></linearGradient></defs>
+        <path d="M24 118 A96 96 0 0 1 216 118" class="track"/>
+        <path d="M24 118 A96 96 0 0 1 216 118" class="arc" id="dialArc"/>
+        <g id="dialTicks"></g>
+        <circle r="13" class="knob" id="dialKnob" cx="120" cy="22"/>
+        <text x="120" y="104" text-anchor="middle" class="dname" id="dialName">Yours</text>
+        <text x="120" y="126" text-anchor="middle" class="dsub" id="dialSub"></text>
+      </svg>
+    </div>
+
     <div class="glass upnext">
       <div class="head"><h3>Up next</h3><button class="chip" id="qRefresh">Refresh</button></div>
       <ul id="queue" class="list"></ul>
@@ -107,7 +120,7 @@
     <div class="modes" id="modes" role="radiogroup" aria-label="Mode">
       <button class="mode glass" role="radio" data-mode="gym" style="--m:#ff3b30"><b>Gym</b><span>Rage, rap, Spanish or tech house, builds as you go</span></button>
       <button class="mode glass" role="radio" data-mode="walk" style="--m:#5ef2d0"><b>Walk</b><span>Chill with a pulse, steady tempo</span></button>
-      <button class="mode glass" role="radio" data-mode="focus" style="--m:#8aa7ff"><b>Focus</b><span>Smooth, fewer vocals, nothing jarring</span></button>
+      <button class="mode glass" role="radio" data-mode="focus" style="--m:#8aa7ff"><b>Focus</b><span>Chill rap, lo-fi and chill vibes that stay in the background</span></button>
       <button class="mode glass" role="radio" data-mode="aux" style="--m:#ffd23f"><b>Aux</b><span>House, tech house, techno for the whole room</span></button>
       <button class="mode glass wide" role="radio" data-mode="swipe" style="--m:#c77dff"><b>Swipe</b><span>Hear the best 30 seconds of new songs. Right to save, left to pass.</span></button>
     </div>
@@ -115,6 +128,12 @@
     <div class="lanesbox">
       <div class="head"><h3 id="lanesTitle">Your lanes</h3><small id="lanesNote"></small></div>
       <div class="lanes" id="lanes" role="radiogroup" aria-label="Lane"><span class="skel"></span><span class="skel"></span><span class="skel"></span></div>
+    </div>
+
+    <div class="gemsbox">
+      <div class="head"><h3>Hidden gems <span class="beta">BETA</span></h3><small id="gemsVal"></small></div>
+      <input type="range" id="gems" min="0" max="100" value="50" aria-label="Well-known to underground">
+      <div class="ends"><span>Well-known</span><span>Underground</span></div>
     </div>
 
     <button class="primary" id="build">Build session</button>
@@ -135,6 +154,11 @@
       <p class="hint">Play keeps going non-stop: the songs below, then more in the same feel, and Pulse finds fresh ones when you open it near the end. Tap a song to start from it. <b>♥</b> more like this · <b>↓</b> less like this · <b>⊘</b> never again.</p>
     </div>
 
+    <div class="glass stats">
+      <div class="head"><h3>This week</h3><small>last 7 days</small></div>
+      <div id="statsBody"></div>
+    </div>
+
     <div class="glass drops">
       <div class="head"><h3>New drops</h3><small>last 6 weeks, your artists and their circle</small></div>
       <ul class="list" id="drops"><li><small>Looking for new releases…</small></li></ul>
@@ -148,7 +172,7 @@
       <h4>Never play</h4>
       <ul class="list" id="neverList"></ul>
       <label class="toggle"><input type="checkbox" id="autoWake"> Open Spotify automatically when Pulse opens</label>
-      <p class="ver">Pulse version 15</p>
+      <p class="ver">Pulse version 16</p>
       <div class="row"><button class="chip" id="relearn">Re-learn my taste</button><button class="chip" id="logout">Sign out</button></div>
     </details>
   </section>
@@ -211,7 +235,7 @@
   </div>
 </div>
 
-<script src="engine.js?v=9"></script>
-<script src="app.js?v=15"></script>
+<script src="engine.js?v=16"></script>
+<script src="app.js?v=16"></script>
 </body>
 </html>
