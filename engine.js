@@ -317,9 +317,41 @@ function createEngine({ spotify, deezer, recco, store, now = () => Date.now(), l
   }
 
   // ----- build a session -----
-  async function build({ mode, laneId, size = 25, onStep = () => {}, rnd = Math.random, song, energy, gems }) {
+  async function build({ mode, laneId, size = 25, onStep = () => {}, rnd = Math.random, song, energy, gems, near: nearArtist }) {
     if (gems == null) gems = store.get('gems') ?? .5;
     // "more like this song": seeds are the song's artists plus their circle; targets come from the song itself
+    // vibe dial: start from YOUR artists whose songs sit at that energy, add a few scene picks only at the extremes
+    if (mode === 'dial' && energy != null && (!laneId || laneId === 'dial')) {
+      onStep('Reading your listening history'); await syncHistory();
+      const t = await taste(); const f = await features(t.tracks.map(x => x.id));
+      const en = {};
+      for (const tr of t.tracks) { const v = f[tr.id]; if (v?.energy == null) continue; for (const a of tr.artists.slice(0, 2)) (en[nameKey(a)] ||= []).push(v.energy); }
+      onStep('Finding your lanes');
+      const { lanes: LS0, all } = await lanes();
+      // stay in the lane of what's playing now (rap stays rap, tech house stays dance); else your main lane
+      const nk = nearArtist ? nameKey(nearArtist) : '';
+      const lane = (nk && all.find(l => l.artists.some(a => a.key === nk))) || LS0[0] || all[0];
+      const danceKeys = new Set(['techhouse', 'house', 'techno', 'melodic'].flatMap(k => STYLES[k].seeds.map(nameKey)));
+      const isDance = lane.artists.filter(a => danceKeys.has(a.key)).length * 2 >= lane.artists.length && lane.artists.some(a => danceKeys.has(a.key));
+      const avg = vs => vs.reduce((x, y) => x + y, 0) / vs.length;
+      const laneE = avg(lane.artists.flatMap(a => en[a.key] || [])) || .65;
+      const mine = lane.artists.filter(a => a.dz).map(a => ({ ...a, e: en[a.key] ? avg(en[a.key]) : laneE }))
+        .sort((x, y) => Math.abs(x.e - energy) - Math.abs(y.e - energy));
+      const near = mine.filter(a => Math.abs(a.e - energy) < .2).slice(0, 5).map(a => ({ ...a, w: 1 }));
+      const sceneKey = isDance
+        ? (energy < .5 ? ['melodic'] : energy < .62 ? ['house', 'melodic'] : energy > .88 ? ['techno'] : energy > .75 ? ['techhouse'] : [])
+        : (energy < .5 ? ['chillrap', 'chillvibes'] : energy < .62 ? ['chillrap'] : energy > .88 ? ['rage'] : energy > .75 ? ['rap'] : []);
+      let scene = [];
+      if (near.length < 4 && sceneKey.length) {
+        const names = shuffle(sceneKey.flatMap(k => STYLES[k].seeds), rnd).filter(n => !near.some(a => a.key === nameKey(n))).slice(0, 5 - Math.min(near.length, 3));
+        scene = (await Promise.all(names.map(async n => { const dz = await dzArtist(n); return dz && { name: dz.name, key: nameKey(n), dz, w: 0 }; }))).filter(Boolean);
+      }
+      const arts = [...near, ...scene];
+      if (arts.length < 3) arts.push(...mine.filter(a => !arts.some(x => x.key === a.key)).slice(0, 4 - arts.length).map(a => ({ ...a, w: 1 })));
+      const M2 = { ...MODES.dial, newShare: .55, energy: [Math.max(0, energy - .16), Math.min(1, energy + .12), energy] };
+      return buildCore({ mode: 'dial', laneId: 'dial', size, onStep, rnd, gems, energy, M: M2,
+        pick: { id: 'dial', near: nearArtist, name: 'Vibe dial · ' + (isDance ? 'dance' : 'rap'), artists: arts, vec: null, style: true, seedMine: 5 } });
+    }
     if (song || String(laneId || '').startsWith('song:')) {
       song ||= S().songSeeds?.[laneId.slice(5)];
       if (!song) throw new Error('Play the song again, then tap More like this.');
@@ -343,7 +375,7 @@ function createEngine({ spotify, deezer, recco, store, now = () => Date.now(), l
     const style = String(laneId || '').startsWith('style:') ? STYLES[laneId.slice(6)] : null;
     let M = forcedM ? forcedM : style ? { ...MODES[mode], tempo: style.tempo, energy: style.energy, ...(style.speech ? { speech: style.speech } : style.dance ? { speech: [0, .3, .06] } : {}) } : MODES[mode];
     if (!M) throw new Error('Unknown mode');
-    if (energy != null) M = { ...M, energy: [Math.max(0, energy - .25), Math.min(1, energy + .2), energy] };
+    if (energy != null && !forcedM) M = { ...M, energy: [Math.max(0, energy - .25), Math.min(1, energy + .2), energy] };
     onStep('Reading your listening history');
     const s = await syncHistory();
     const t = await taste();
@@ -374,7 +406,7 @@ function createEngine({ spotify, deezer, recco, store, now = () => Date.now(), l
     onStep('Finding fresh songs in your lane');
     // seeds: in Mix, take turns across lanes so every side of your taste gets airtime
     let seeds;
-    if (pick?.style) { const m = laneArtists.filter(a => a.w > 0), o = shuffle(laneArtists.filter(a => !(a.w > 0)), rnd); seeds = [...m.slice(0, 3), ...o].slice(0, 7); }
+    if (pick?.style) { const m = laneArtists.filter(a => a.w > 0), o = shuffle(laneArtists.filter(a => !(a.w > 0)), rnd); seeds = [...m.slice(0, pick.seedMine || 3), ...o].slice(0, 7); }
     else if (pick) seeds = laneArtists.filter(a => a.dz).slice(0, 6);
     else {
       const per = LS.map(l => l.artists.filter(a => a.dz)); seeds = [];
@@ -430,7 +462,7 @@ function createEngine({ spotify, deezer, recco, store, now = () => Date.now(), l
     const maxRank = Math.max(1, ...matched.map(x => x.rank || 0));
     const score = (x, isNew) => {
       const v = f[x.id];
-      const modeFit = v ? (fit(v.energy, M.energy) * .45 + fit(v.danceability, M.dance) * .2 + fit(v.speechiness, M.speech) * .15 + tempoFit(v.tempo, M.tempo) * .2) : .55;
+      const modeFit = v ? (fit(v.energy, M.energy) * .45 + fit(v.danceability, M.dance) * .2 + fit(v.speechiness, M.speech) * .15 + tempoFit(v.tempo, M.tempo) * .2) : (mode === 'dial' ? .42 : .55);
       const laneFit = v && target ? clamp(1 - dist(vec(v), target) / 1.2) : .55;
       const bias = s.artistBias[nameKey(x.artist)] || 0;
       const pop = mode === 'aux' ? (x.rank || 0) / maxRank * .15 : 0;
@@ -472,7 +504,7 @@ function createEngine({ spotify, deezer, recco, store, now = () => Date.now(), l
     }
     const slim = x => ({ id: x.id, uri: x.uri, name: x.name, artist: x.artist, img: x.img, big: x.big || x.cover || x.img, dzid: x.dzid, src: x.src, isNew: x.isNew,
       bpm: x.f?.tempo ? Math.round(x.f.tempo) : null, energy: x.f?.energy != null ? Math.round(x.f.energy * 100) : null });
-    const session = { mode, energy, laneId: laneId || 'mix', lane: pick ? pick.name : 'Mix', at: now(), tracks: out.map(slim), more: more.slice(0, 45).map(slim) };
+    const session = { mode, energy, near: forcedPick?.near, laneId: laneId || 'mix', lane: pick ? pick.name : 'Mix', at: now(), tracks: out.map(slim), more: more.slice(0, 45).map(slim) };
     const st = S(); st.sessions[mode] = session; save(st);
     return session;
   }

@@ -478,7 +478,7 @@ function drawSession() {
 const playable = s => s.tracks.filter(t => (store.get('fb') || {})[t.id] !== 'never');
 // endless: Play sends the session plus everything lined up behind it; near the end Pulse finds more
 const fullList = s => [...s.tracks, ...(s.more || [])].filter(t => (store.get('fb') || {})[t.id] !== 'never').slice(0, 100);
-function goLive(s, list) { store.set('live', { mode: s.mode, laneId: s.laneId, energy: s.energy, ids: list.map(t => t.id) }); }
+function goLive(s, list) { store.set('live', { mode: s.mode, laneId: s.laneId, energy: s.energy, near: s.near, ids: list.map(t => t.id) }); }
 let topping = false;
 async function endless(it) {
   const live = store.get('live'); if (!live || !it) return;
@@ -487,7 +487,7 @@ async function endless(it) {
   if (live.ids.length - 1 - idx > 3 || topping) return;
   topping = true;
   try {
-    const s = await engine.build({ mode: live.mode, laneId: live.laneId, energy: live.energy ?? undefined });
+    const s = await engine.build({ mode: live.mode, laneId: live.laneId, energy: live.energy ?? undefined, near: live.near });
     const have = new Set(live.ids);
     const add = fullList(s).filter(t => !have.has(t.id)).slice(0, 20);
     for (const t of add) await api('/me/player/queue?' + new URLSearchParams({ uri: t.uri }), { method: 'POST' });
@@ -534,43 +534,50 @@ $('sTracks').onclick = e => {
 
 // ---------- vibe dial ----------
 const ZONES = [
-  { name: 'Chill', sub: 'low-key, keeps you locked in', lane: 'style:chillrap', energy: .4, c1: '#5ec8ff', c2: '#7c5cff' },
-  { name: 'Smooth', sub: 'easy groove, nothing loud', lane: 'mix', energy: .55, c1: '#5ef2d0', c2: '#5ec8ff' },
-  { name: 'Yours', sub: 'your usual, all your lanes', lane: 'mix', energy: .7, c1: '#c77dff', c2: '#ff4fb8' },
-  { name: 'Hype', sub: 'rap that hits hard', lane: 'style:rap', energy: .8, c1: '#ff9f1c', c2: '#ff4fb8' },
-  { name: 'Rage', sub: 'full send', lane: 'style:rage', energy: .93, c1: '#ff3b30', c2: '#ff9f1c' }
+  { name: 'Chill', sub: 'low-key, keeps you locked in', lane: 'dial', energy: .4, c1: '#5ec8ff', c2: '#7c5cff' },
+  { name: 'Smooth', sub: 'easy groove, nothing loud', lane: 'dial', energy: .55, c1: '#5ef2d0', c2: '#5ec8ff' },
+  { name: 'Yours', sub: 'your usual, all your lanes', lane: 'dial', energy: .7, c1: '#c77dff', c2: '#ff4fb8' },
+  { name: 'Hype', sub: 'rap that hits hard', lane: 'dial', energy: .8, c1: '#ff9f1c', c2: '#ff4fb8' },
+  { name: 'Rage', sub: 'full send', lane: 'dial', energy: .93, c1: '#ff3b30', c2: '#ff9f1c' }
 ];
 {
-  const svg = $('dialSvg'), arc = $('dialArc'), knob = $('dialKnob'), R = 96, CX = 120, CY = 118;
-  const LEN = Math.PI * R;
-  let val = (store.get('dial') ?? 2) / 4, zone = Math.round(val * 4), dragging = false, timer = null, tuning = false;
-  const pt = v => { const a = Math.PI * (1 - v); return [CX + R * Math.cos(a), CY - R * Math.sin(a)]; };
-  // ticks + labels
-  $('dialTicks').innerHTML = ZONES.map((z, i) => { const [x, y] = pt(i / 4); const [lx, ly] = [CX + (R + 22) * Math.cos(Math.PI * (1 - i / 4)), CY - (R + 22) * Math.sin(Math.PI * (1 - i / 4))];
-    const [tx, ty] = i === 0 || i === 4 ? [x, CY + 24] : [lx, ly + 4];
-    return `<circle cx="${x}" cy="${y}" r="3" class="tick" data-z="${i}"/><text x="${tx}" y="${ty}" text-anchor="middle" class="tlabel" data-z="${i}">${z.name.toUpperCase()}</text>`; }).join('');
+  const wrap = $('dialWrap'), knob = $('knob2'), card = $('dialCard'), N = 31, SWEEP = 270;
+  let val = (store.get('dial') ?? 2) / 4, zone = Math.round(val * 4), dragging = false, timer = null, tuning = false, startA = 0, startV = 0;
+  // LED ring: 31 segments over a 270 degree sweep, coloured from icy blue to red
+  const ledCol = i => { const t = i / (N - 1); const stops = [[94, 200, 255], [124, 92, 255], [199, 125, 255], [255, 79, 184], [255, 159, 28], [255, 59, 48]];
+    const f = t * (stops.length - 1), k = Math.min(stops.length - 2, Math.floor(f)), r = f - k; return `rgb(${stops[k].map((c, j) => Math.round(c + (stops[k + 1][j] - c) * r)).join(',')})`; };
+  $('leds').innerHTML = Array.from({ length: N }, (_, i) => `<i style="--r:${-135 + i * SWEEP / (N - 1)}deg;--c:${ledCol(i)}"></i>`).join('');
+  $('zLabels').innerHTML = ZONES.map((z, i) => `<button data-z="${i}" style="--r:${-135 + i * SWEEP / 4}deg"><span>${z.name.toUpperCase()}</span></button>`).join('');
+  const leds = [...$('leds').children];
   function paint(v, live) {
-    const z = ZONES[Math.round(v * 4)];
-    arc.style.strokeDasharray = `${LEN * v} ${LEN}`;
-    const [x, y] = pt(v); knob.setAttribute('cx', x); knob.setAttribute('cy', y);
-    $('dialCard').style.setProperty('--d1', z.c1); $('dialCard').style.setProperty('--d2', z.c2);
-    $('dialName').textContent = z.name; $('dialSub').textContent = tuning ? 'Re-tuning your queue…' : z.sub;
-    svg.querySelectorAll('[data-z]').forEach(e => e.classList.toggle('on', +e.dataset.z === Math.round(v * 4)));
-    const nz = Math.round(v * 4); if (live && nz !== zone) { zone = nz; $('dialName').classList.remove('pop'); void $('dialName').offsetWidth; $('dialName').classList.add('pop'); }
+    const zi = Math.round(v * 4), z = ZONES[zi];
+    knob.style.transform = `rotate(${-135 + v * SWEEP}deg)`;
+    const lit = Math.round(v * (N - 1));
+    leds.forEach((l, i) => l.classList.toggle('on', i <= lit));
+    card.style.setProperty('--d1', z.c1); card.style.setProperty('--d2', z.c2);
+    card.className = 'dialcard z' + zi + (tuning ? ' tuning' : '');
+    const nm = $('dialName'); nm.textContent = z.name.toUpperCase(); nm.dataset.text = z.name.toUpperCase();
+    $('dialSub').textContent = tuning ? '// re-tuning your queue…' : '// ' + z.sub;
+    $('zLabels').querySelectorAll('button').forEach(b => b.classList.toggle('on', +b.dataset.z === zi));
+    if (live && zi !== zone) { zone = zi; card.classList.remove('hit'); void card.offsetWidth; card.classList.add('hit'); }
   }
-  const fromEvent = e => { const r = svg.getBoundingClientRect(); const x = (e.clientX - r.left) / r.width * 288 - 24 - CX, y = CY - ((e.clientY - r.top) / r.height * 158 - 16);
-    let a = Math.atan2(Math.max(y, -40), x); if (a < 0) a = x > 0 ? 0 : Math.PI; return Math.max(0, Math.min(1, 1 - a / Math.PI)); };
-  svg.addEventListener('pointerdown', e => { dragging = true; svg.setPointerCapture(e.pointerId); val = fromEvent(e); paint(val, true); clearTimeout(timer); });
-  svg.addEventListener('pointermove', e => { if (!dragging) return; val = fromEvent(e); paint(val, true); });
-  const release = () => { if (!dragging) return; dragging = false; val = Math.round(val * 4) / 4; zone = val * 4; store.set('dial', zone);
-    knob.classList.add('snap'); paint(val); setTimeout(() => knob.classList.remove('snap'), 300);
-    clearTimeout(timer); timer = setTimeout(() => retune(zone), 500); };
-  svg.addEventListener('pointerup', release); svg.addEventListener('pointercancel', release);
+  const angle = e => { const r = wrap.getBoundingClientRect(); return Math.atan2(e.clientX - (r.left + r.width / 2), -(e.clientY - (r.top + r.height / 2))) * 180 / Math.PI; };
+  knob.addEventListener('pointerdown', e => { dragging = true; knob.setPointerCapture(e.pointerId); startA = angle(e); startV = val; clearTimeout(timer); knob.classList.add('grab'); });
+  knob.addEventListener('pointermove', e => {
+    if (!dragging) return;
+    let d = angle(e) - startA; if (d > 180) d -= 360; if (d < -180) d += 360;
+    val = Math.max(0, Math.min(1, startV + d / SWEEP)); if (Math.abs(d) > 90) { startA = angle(e); startV = val; }
+    paint(val, true);
+  });
+  const release = () => { if (!dragging) return; dragging = false; knob.classList.remove('grab'); commit(Math.round(val * 4)); };
+  knob.addEventListener('pointerup', release); knob.addEventListener('pointercancel', release);
+  $('zLabels').onclick = e => { const b = e.target.closest('button[data-z]'); if (b) { val = +b.dataset.z / 4; paint(val, true); commit(+b.dataset.z); } };
+  function commit(zi) { val = zi / 4; zone = zi; store.set('dial', zi); paint(val); clearTimeout(timer); timer = setTimeout(() => retune(zi), 500); }
   async function retune(z) {
-    if (tuning) return; tuning = true; $('dialCard').classList.add('tuning'); paint(val);
+    if (tuning) return; tuning = true; paint(val);
     try {
       const Z = ZONES[z];
-      const s = await engine.build({ mode: 'dial', laneId: Z.lane, energy: Z.energy, onStep: x => { $('dialSub').textContent = x + '…'; } });
+      const s = await engine.build({ mode: 'dial', laneId: Z.lane, energy: Z.energy, near: state?.item?.artists?.[0]?.name, onStep: x => { $('dialSub').textContent = '// ' + x.toLowerCase() + '…'; } });
       const list = fullList(s); if (!list.length) throw new Error('No songs found for ' + Z.name + ' right now.');
       const it = state?.item;
       if (it && state.is_playing) {
@@ -580,7 +587,7 @@ const ZONES = [
         toast(Z.name + ' mode: your next ' + list.length + ' songs are re-tuned');
       } else { await playUris(list.map(t => t.uri)); goLive(s, list); toast('Playing ' + Z.name); }
     } catch (e) { if (!e.silent) toast(e.message); }
-    finally { tuning = false; $('dialCard').classList.remove('tuning'); paint(val); }
+    finally { tuning = false; paint(val); }
   }
   paint(val);
 }
