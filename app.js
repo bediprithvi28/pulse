@@ -476,11 +476,11 @@ $('sTracks').onclick = e => {
 };
 
 // ---------- swipe ----------
-const audio = new Audio(); audio.preload = 'auto';
+const audio = new Audio(); audio.preload = 'auto'; audio.setAttribute('playsinline', '');
 let deck = [], di = 0, picks = [], unlocked = false, swLane = 'mix';
 const pvP = {}, pvUrl = {};
 function prefetch(i) {
-  for (const t of deck.slice(i, i + 3)) if (t && !pvP[t.id]) pvP[t.id] = engine.preview(t.dzid).then(u => (pvUrl[t.id] = u || '', u));
+  for (const t of deck.slice(i, i + 6)) if (t && !pvP[t.id]) pvP[t.id] = engine.preview(t.dzid).then(u => (pvUrl[t.id] = u || '', u));
 }
 function openSwipe(s) {
   swLane = s.laneId || 'mix';
@@ -500,12 +500,21 @@ function showCard() {
   $('swImg').src = t.big || t.img || ''; $('swTitle').textContent = t.name; $('swArtist').textContent = t.artist;
   $('swSrc').textContent = [t.src, t.bpm && t.bpm + ' bpm'].filter(Boolean).join(' · ');
   prefetch(di);
-  audio.pause();
-  const go = u => { if (deck[di] !== t) return; if (!u) { $('swSrc').textContent = 'No preview for this one, swipe on feel'; return; } if (audio.src !== u) audio.src = u; if (unlocked && audio.paused) audio.play().catch(() => {}); };
+  // decide() already started this clip inside your swipe; only start it here if it isn't going yet
+  const go = u => {
+    if (deck[di] !== t) return;
+    if (!u) { audio.pause(); $('swSrc').textContent = 'No preview for this one, swipe on feel'; return; }
+    if (audio.src !== u) audio.src = u;
+    if (unlocked && audio.paused) playClip();
+  };
   if (pvUrl[t.id] !== undefined) go(pvUrl[t.id]); else pvP[t.id].then(go);
 }
+// iPhone only lets sound start from a tap; if it refuses, show a big tap-to-play button instead of staying silent
+function playClip() {
+  audio.play().then(() => { $('swStart').hidden = true; }).catch(() => { $('swStart').textContent = 'Tap to hear it'; $('swStart').disabled = false; $('swStart').hidden = false; });
+}
 audio.ontimeupdate = () => { $('swProg').style.width = (audio.duration ? audio.currentTime / audio.duration * 100 : 0) + '%'; };
-$('swStart').onclick = () => { unlocked = true; $('swStart').hidden = true; const u = pvUrl[deck[di]?.id]; if (u) { audio.src = u; audio.play().catch(() => {}); } };
+$('swStart').onclick = () => { unlocked = true; $('swStart').hidden = true; const u = pvUrl[deck[di]?.id]; if (u) { if (audio.src !== u) audio.src = u; playClip(); } };
 function decide(yes) {
   const t = deck[di]; if (!t) return;
   if (!unlocked) { unlocked = true; $('swStart').hidden = true; }
@@ -515,7 +524,7 @@ function decide(yes) {
     if (hasScope('user-library-modify')) api('/me/library?' + new URLSearchParams({ uris: t.uri }), { method: 'PUT' }).catch(() => {});
   } else engine.feedback(t, 'pass');
   // start the next preview right inside the tap/swipe, so iPhone allows the sound
-  const nx = deck[di + 1]; if (nx && pvUrl[nx.id]) { audio.src = pvUrl[nx.id]; audio.play().catch(() => {}); } else audio.pause();
+  const nx = deck[di + 1]; if (nx && pvUrl[nx.id]) { audio.src = pvUrl[nx.id]; playClip(); } else audio.pause();
   const c = $('card'); c.style.transition = 'transform .25s ease-in'; c.style.transform = `translateX(${yes ? 140 : -140}%) rotate(${yes ? 18 : -18}deg)`;
   setTimeout(() => { di++; showCard(); }, 230);
 }
